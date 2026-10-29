@@ -1,0 +1,146 @@
+
+package com.xiaocaohub.earlybirddorm
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class AlarmReceiver : BroadcastReceiver() {
+
+    companion object {
+        private const val TAG = "EarlyBirdAlarm"
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action
+        Log.i(TAG, "收到系统闹钟广播，action=$action")
+
+        when (action) {
+            // 测试闹钟保持纯粹：只验证响铃链路，不改动连坐状态，
+            // 否则会清空正在进行的确认记录
+            AlarmScheduler.ACTION_TEST_ALARM -> {
+                startRingingService(context, action)
+            }
+
+            AlarmScheduler.ACTION_DAILY_ALARM -> {
+                handleDailyAlarm(context, action)
+            }
+
+            AlarmScheduler.ACTION_REMINDER_ALARM -> {
+                handleReminderAlarm(context, action)
+            }
+
+            else -> {
+                Log.w(TAG, "未知的闹钟广播，忽略：$action")
+            }
+        }
+    }
+
+    // 每日闹钟：先响铃，再重置连坐状态，并立刻续订下一次，
+    // 这样即使 App 一直不打开，每天也都会按时响
+    private fun handleDailyAlarm(context: Context, alarmAction: String?) {
+        val pendingResult = goAsync()
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val repository = AppRepository.getInstance(context)
+                val saved = repository.getSettings()
+
+                if (!saved.alarmEnabled) {
+                    Log.w(TAG, "每日闹钟触发，但开关已关闭，防御性忽略")
+                    return@launch
+                }
+
+                startRingingService(context, alarmAction)
+
+                // 新的一天：清空昨日确认记录，轮次从 1 重新计数
+                repository.updatePhaseToRinging()
+
+                val scheduled = AlarmScheduler.scheduleDailyAlarm(
+                    context,
+                    saved.alarmTime,
+                    parseIntCsv(saved.repeatDaysCsv)
+                )
+                Log.i(TAG, "每日闹钟已续订下一次：$scheduled")
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    // 提醒闹钟：只有仍在响铃阶段且未全员确认时才继续，
+    // 否则终止提醒循环，避免解除后仍然反复响铃
+    private fun handleReminderAlarm(context: Context, alarmAction: String?) {
+        val pendingResult = goAsync()
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val repository = AppRepository.getInstance(context)
+                val current = repository.getSettings()
+                val confirmed = parseIntCsv(current.confirmedIdsCsv)
+
+                if (
+                    current.phase != AlarmPhase.RINGING.name ||
+                    confirmed.size >= DemoMembers.size
+                ) {
+                    Log.i(TAG, "提醒闹钟触发，但连坐已结束，终止提醒循环")
+                    return@launch
+                }
+
+                repository.updateSettings {
+                    it.copy(
+                        round = it.round + 1,
+                        statusMessage =
+                            "第 ${it.round + 1} 轮提醒开始，已确认成员记录保留。"
+                    )
+                }
+
+                // 续订下一次提醒，直到全员确认解除
+                AlarmScheduler.scheduleReminder(context)
+                startRingingService(context, alarmAction)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private fun startRingingService(
+        context: Context,
+        alarmAction: String?
+    ) {
+        val serviceIntent = Intent(
+            context,
+            RingingService::class.java
+        ).apply {
+            action = RingingService.ACTION_START
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(
+                    context,
+                    serviceIntent
+                )
+            } else {
+                context.startService(serviceIntent)
+            }
+
+            Log.i(
+                TAG,
+                "已请求启动响铃服务，来源=$alarmAction"
+            )
+        } catch (e: Exception) {
+            Log.e(
+                TAG,
+                "启动响铃服务失败，来源=$alarmAction",
+                e
+            )
+        }
+    }
+}
