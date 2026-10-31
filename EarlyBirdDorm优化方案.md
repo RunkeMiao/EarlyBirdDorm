@@ -152,6 +152,31 @@
 
 验证后已将设备数据还原为用户原值（22:25/周一至四）。备注：`adb exc-out` 重定向 stdin 回写 `run-as` 文件会死锁并截断目标文件，应改用设备侧管道 `cat 文件 | run-as 包名 sh -c 'cat > 目标'`；push 前先 force-stop 并删除 -wal/-shm。
 
+### 权限体系强化（2026-10-31，真机反馈驱动）
+
+用户反馈三问题：① 自启动无真实检测、不授权也能进主界面；② 权限状态刷新慢；③ 偷偷关权限后应重新索取。对应修复：
+
+| 项 | 内容 |
+|---|---|
+| 自启动结果验证 | 家族 ROM 无公开 API（HyperOS 上连社区流传的 `AUTO_START` appop 都不存在）。改为**验证结果而非开关**：BootReceiver 收到 `BOOT_COMPLETED` 时记录 `Settings.Global.BOOT_COUNT`（公开免权限），App 打开时发现"新一轮开机却没有 BootReceiver 记录"即判定自启动链路失效（被关/被强停），强制回权限页重新索取。`MY_PACKAGE_REPLACED` 不计入（普通广播不受自启动限制）。不可读 BOOT_COUNT 时退化为自述（我已开启），自述持久化且仅作逃生通道；判定失效会撤销自述 |
+| 门槛联动 | 冷启动与 ON_RESUME 均改为 `hasAllAlarmPrerequisites` = 三项可检测权限 + 自启动验证；任一失效撤销完成标记并回到权限引导页 |
+| 撤销重索取 | 精确闹钟被撤销时 Android 会取消全部已注册闹钟：门槛回权限页 + 「进入应用」后经 Lifecycle 回放触发 `rearmDailyAlarm` 直读数据库补注册（同时覆盖被强停场景） |
+| 状态刷新提速 | 权限页轮询 500ms → 200ms，授权返回后的状态翻转接近即时 |
+
+真机验证（小米 2211133C / HyperOS）：
+
+| # | 场景 | 结果 |
+|---|---|---|
+| 1 | 全新安装首启 | ✅ 权限页出现且自启动为「去开启」（未自述时进不去主界面） |
+| 2 | 自述流程 | ✅ 设置页 → 返回确认 → 进入应用 → 补注册生效 |
+| 3 | 模拟"重启后 BootReceiver 未运行"（篡改 boot_count） | ✅ 打开 App 即自动强制回权限页，自启动回到「去开启」，日志记录自启动=false |
+| 4 | 强停后启动 | ✅ 系统补投 BOOT_COMPLETED → BootReceiver 记录计数并恢复闹钟 → ON_RESUME rearm 幂等覆盖，`dumpsys alarm` 单条正确 |
+| 5 | 精确闹钟真撤销 | ⚠️ 自动化受阻（HyperOS 上 adb 的 appops 写入与真实权限脱钩、`pm revoke` 拒绝、input 注入被拦），依赖代码路径与场景 3 同构的门槛逻辑；建议人工在「设置 → 应用 → 早八连坐 → 闹钟和提醒」关一次做确认 |
+
+HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 不影响 `canScheduleExactAlarms()`（uid/pkg 分层脱钩）；`pm revoke` 对该权限报 "not a changeable permission type"；MIUI 的「USB 调试（安全设置）」关闭后 `input tap`/`keyevent` 全部 SecurityException；stopped 状态应用的 BOOT_COMPLETED 会在下次启动时补投（首次启动收到真实 BOOT_COMPLETED 属正常行为）。
+
+
+
 ## 遗留风险与说明
 
 - **写回竞态已基本消除**：并行重构移除了 UI snapshotFlow 整行写回，MainViewModel 成为唯一写入方（读-改-写单点）；App 前台操作与后台接收器同时写入的窗口收敛到 Repository 内部，P1 引入事件化建模后可彻底消除。

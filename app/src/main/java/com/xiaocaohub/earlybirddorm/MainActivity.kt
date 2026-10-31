@@ -200,17 +200,17 @@ fun EarlyBirdTheme(content: @Composable () -> Unit) {
 @Composable
 private fun EarlyBirdApp() {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("ebd_settings", Context.MODE_PRIVATE) }
-    // 冷启动时除了完成标记，还要实测权限：用户可能在系统设置里关掉过
+    val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    // 冷启动时除了完成标记，还要实测权限（含自启动结果验证）：用户可能中途关掉过
     var permissionsGranted by remember {
         mutableStateOf(
-            prefs.getBoolean("permission_setup_completed", false) &&
-                hasRequiredRuntimePermissions(context)
+            prefs.getBoolean(KEY_PERMISSION_SETUP_COMPLETED, false) &&
+                hasAllAlarmPrerequisites(context)
         )
     }
     if (!permissionsGranted) {
         PermissionPromptScreen(onAllPermissionsGranted = {
-            prefs.edit { putBoolean("permission_setup_completed", true) }; permissionsGranted = true
+            prefs.edit { putBoolean(KEY_PERMISSION_SETUP_COMPLETED, true) }; permissionsGranted = true
         })
         return
     }
@@ -264,9 +264,16 @@ private fun EarlyBirdApp() {
                 exactAlarmGranted = AlarmScheduler.canScheduleExact(context)
                 notificationGranted = hasNotificationPermission(context)
                 val batteryGranted = isIgnoringBatteryOptimizations(context)
-                if (!exactAlarmGranted || !notificationGranted || !batteryGranted) {
-                    // 权限在系统设置中被关闭：撤销完成标记并强制回到权限引导页
-                    prefs.edit { putBoolean("permission_setup_completed", false) }
+                val autoStartSatisfied = isAutoStartSatisfied(context)
+                android.util.Log.i(
+                    "EarlyBirdAlarm",
+                    "回前台权限检查：精确闹钟=$exactAlarmGranted 通知=$notificationGranted " +
+                        "电池白名单=$batteryGranted 自启动=$autoStartSatisfied"
+                )
+                if (!exactAlarmGranted || !notificationGranted || !batteryGranted || !autoStartSatisfied) {
+                    // 权限被关闭或自启动链路失效（重启后 BootReceiver 未运行）：
+                    // 撤销完成标记并强制回到权限引导页重新索取
+                    prefs.edit { putBoolean(KEY_PERMISSION_SETUP_COMPLETED, false) }
                     permissionsGranted = false
                     return@LifecycleEventObserver
                 }

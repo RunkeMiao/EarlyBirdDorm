@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -43,6 +44,76 @@ import com.xiaocaohub.earlybirddorm.ui.glass.IconChip
 import com.xiaocaohub.earlybirddorm.ui.glass.Liquid
 import com.xiaocaohub.earlybirddorm.ui.glass.StatusPill
 
+// 主界面与权限引导页共用的偏好文件及键（与首启标记同库）
+internal const val PREFS_NAME = "ebd_settings"
+internal const val KEY_PERMISSION_SETUP_COMPLETED = "permission_setup_completed"
+internal const val KEY_AUTOSTART_SELF_CONFIRMED = "autostart_self_confirmed"
+internal const val KEY_LAST_SEEN_BOOT_COUNT = "last_seen_boot_count"
+internal const val KEY_LAST_BOOT_HANDLED_COUNT = "last_boot_handled_count"
+
+/** 当前系统启动计数（BOOT_COUNT，公开设置），读不到返回 -1 */
+internal fun currentBootCount(context: Context): Int = try {
+    Settings.Global.getInt(
+        context.contentResolver,
+        Settings.Global.BOOT_COUNT
+    )
+} catch (e: Exception) {
+    -1
+}
+
+/** 自启动判定结果：抽成纯函数以便单测 */
+internal data class AutoStartEvaluation(
+    val satisfied: Boolean,
+    /** 首次评估本轮开机：调用方应记录 seen，防止同轮内反复撤销 */
+    val recordSeenBoot: Boolean,
+    /** 本轮开机未收到开机广播：自启动链路失效，撤销用户自述 */
+    val clearSelfConfirmed: Boolean
+)
+
+// 自启动唯一影响的是重启后 BOOT_COMPLETED 能否送达（闹钟恢复依赖它），
+// 所以验证"结果"而非权限开关（各家 ROM 无公开 API）：BootReceiver 在
+// BOOT_COMPLETED 时记录当轮计数；App 打开时若发现已进入新一轮开机却
+// 没有该记录，即判定自启动链路失效，强制重新索取授权。
+// - BOOT_COUNT 不可读（-1）→ 退化为纯自述
+// - 同轮开机已评估过且失败 → 用户自述作为逃生通道（防个别 ROM 漏发广播误伤）
+internal fun evaluateAutoStart(
+    currentBoot: Int,
+    handledBoot: Int,
+    seenBoot: Int,
+    selfConfirmed: Boolean
+): AutoStartEvaluation = when {
+    currentBoot < 0 ->
+        AutoStartEvaluation(selfConfirmed, recordSeenBoot = false, clearSelfConfirmed = false)
+    handledBoot == currentBoot ->
+        AutoStartEvaluation(true, recordSeenBoot = false, clearSelfConfirmed = false)
+    seenBoot != currentBoot ->
+        AutoStartEvaluation(false, recordSeenBoot = true, clearSelfConfirmed = true)
+    else ->
+        AutoStartEvaluation(selfConfirmed, recordSeenBoot = false, clearSelfConfirmed = false)
+}
+
+/** 自启动是否满足进入要求：开机结果验证为准、用户自述兜底。
+ *  有副作用：首次评估本轮开机时记录 seen；判定失效时撤销自述（触发重新索取）。 */
+fun isAutoStartSatisfied(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val currentBoot = currentBootCount(context)
+    val evaluation = evaluateAutoStart(
+        currentBoot = currentBoot,
+        handledBoot = prefs.getInt(KEY_LAST_BOOT_HANDLED_COUNT, -1),
+        seenBoot = prefs.getInt(KEY_LAST_SEEN_BOOT_COUNT, -1),
+        selfConfirmed = prefs.getBoolean(KEY_AUTOSTART_SELF_CONFIRMED, false)
+    )
+
+    if (evaluation.recordSeenBoot || evaluation.clearSelfConfirmed) {
+        prefs.edit {
+            if (evaluation.recordSeenBoot) putInt(KEY_LAST_SEEN_BOOT_COUNT, currentBoot)
+            if (evaluation.clearSelfConfirmed) putBoolean(KEY_AUTOSTART_SELF_CONFIRMED, false)
+        }
+    }
+
+    return evaluation.satisfied
+}
+
 @Composable
 fun PermissionPromptScreen(
     onAllPermissionsGranted: () -> Unit
@@ -50,12 +121,15 @@ fun PermissionPromptScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
     var exactAlarmGranted by remember { mutableStateOf(hasExactAlarmPermission(context)) }
     var notificationGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var batteryOptimizationsIgnored by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
-    var autoStartConfirmed by remember { mutableStateOf(false) }
+    var autoStartSatisfied by remember { mutableStateOf(isAutoStartSatisfied(context)) }
 
-    // 自启动权限无法程序化检测：记录用户是否刚去过设置页，返回后要求其显式确认
+    // 自启动无公开 API 可查：引导用户去设置页开启，返回后要求显式确认；
+    // 真实有效性靠重启后 BootReceiver 是否运行来验证（isAutoStartSatisfied）
     var awaitingAutoStartReturn by remember { mutableStateOf(false) }
     var showAutoStartDialog by remember { mutableStateOf(false) }
 
@@ -63,16 +137,18 @@ fun PermissionPromptScreen(
         exactAlarmGranted = hasExactAlarmPermission(context)
         notificationGranted = hasNotificationPermission(context)
         batteryOptimizationsIgnored = isIgnoringBatteryOptimizations(context)
+        autoStartSatisfied = isAutoStartSatisfied(context)
     }
 
-    val allGranted = exactAlarmGranted && notificationGranted && batteryOptimizationsIgnored && autoStartConfirmed
+    val allGranted = exactAlarmGranted && notificationGranted && batteryOptimizationsIgnored && autoStartSatisfied
 
     // 部分机型的授权入口是悬浮对话框，应用不会走 onPause/onResume，
-    // 仅靠 ON_RESUME 刷新会漏；页面存续期间轮询实测，任何途径的授权/撤销都能及时反映
+    // 仅靠 ON_RESUME 刷新会漏；页面存续期间轮询实测，任何途径的授权/撤销都能及时反映。
+    // 200ms 间隔让授权返回后的状态翻转接近即时（每轮 4 次系统服务查询，开销可忽略）
     LaunchedEffect(Unit) {
         while (true) {
             refreshVerifiableStates()
-            delay(500)
+            delay(200)
         }
     }
 
@@ -81,7 +157,7 @@ fun PermissionPromptScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshVerifiableStates()
-                if (awaitingAutoStartReturn && !autoStartConfirmed) {
+                if (awaitingAutoStartReturn && !autoStartSatisfied) {
                     awaitingAutoStartReturn = false
                     showAutoStartDialog = true
                 }
@@ -103,7 +179,7 @@ fun PermissionPromptScreen(
         exactAlarmGranted,
         notificationGranted,
         batteryOptimizationsIgnored,
-        autoStartConfirmed
+        autoStartSatisfied
     ).count { it }
     val animatedProgress by animateFloatAsState(
         targetValue = grantedCount / 4f,
@@ -226,9 +302,9 @@ fun PermissionPromptScreen(
 
         PermissionCard(
             title = "自启动",
-            description = "部分机型需在应用详情页手动开启，否则重启后闹钟可能失效。开启后返回应用确认。",
+            description = "部分机型需在应用详情页手动开启，否则重启后闹钟可能失效。应用会在下次重启时自动验证是否生效。",
             icon = Icons.Rounded.PowerSettingsNew,
-            isGranted = autoStartConfirmed,
+            isGranted = autoStartSatisfied,
             onClick = {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                     data = Uri.parse("package:${context.packageName}")
@@ -248,14 +324,14 @@ fun PermissionPromptScreen(
             enabled = allGranted,
             onClick = {
                 refreshVerifiableStates()
-                if (exactAlarmGranted && notificationGranted && batteryOptimizationsIgnored && autoStartConfirmed) {
+                if (exactAlarmGranted && notificationGranted && batteryOptimizationsIgnored && autoStartSatisfied) {
                     onAllPermissionsGranted()
                 }
             }
         )
 
         Text(
-            text = "四项全部完成后点击「进入应用」进入。若日后在系统设置中关闭任一权限，将再次回到本页。",
+            text = "四项全部完成后点击「进入应用」进入。若日后关闭任一权限、或重启后检测到闹钟未自动恢复，将再次回到本页。",
             color = Liquid.InkSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp,
@@ -274,7 +350,7 @@ fun PermissionPromptScreen(
             },
             text = {
                 Text(
-                    text = "常见路径：应用详情 → 自启动（或 权限 → 自启动管理）。\n\n请仅在实际开启后选择「我已开启」，否则手机重启后闹钟可能不会自动恢复。",
+                    text = "常见路径：应用详情 → 自启动（或 权限 → 自启动管理）。\n\n请仅在实际开启后选择「我已开启」；应用会在下次重启后自动验证，未通过会重新提醒。",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = Liquid.InkSecondary
@@ -283,7 +359,12 @@ fun PermissionPromptScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showAutoStartDialog = false
-                    autoStartConfirmed = true
+                    // 自述持久化：本开机周期内不再重复询问；
+                    // 重启后 BootReceiver 若正常运行，验证结果会直接覆盖自述
+                    prefs.edit {
+                        putBoolean(KEY_AUTOSTART_SELF_CONFIRMED, true)
+                    }
+                    autoStartSatisfied = true
                 }) {
                     Text("我已开启", color = Liquid.Success, fontWeight = FontWeight.SemiBold)
                 }
@@ -371,8 +452,12 @@ fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     return powerManager.isIgnoringBatteryOptimizations(context.packageName)
 }
 
-/** 三项可程序化检测的权限是否全部就绪（自启动无法检测，不在此列）。 */
+/** 三项可程序化检测的权限是否全部就绪（自启动单独验证，不在此列）。 */
 fun hasRequiredRuntimePermissions(context: Context): Boolean =
     hasExactAlarmPermission(context) &&
         hasNotificationPermission(context) &&
         isIgnoringBatteryOptimizations(context)
+
+/** 进入主界面的完整前置：三项可检测权限 + 自启动验证（结果验证/自述） */
+fun hasAllAlarmPrerequisites(context: Context): Boolean =
+    hasRequiredRuntimePermissions(context) && isAutoStartSatisfied(context)
