@@ -162,6 +162,7 @@
 | 门槛联动 | 冷启动与 ON_RESUME 均改为 `hasAllAlarmPrerequisites` = 三项可检测权限 + 自启动验证；任一失效撤销完成标记并回到权限引导页 |
 | 撤销重索取 | 精确闹钟被撤销时 Android 会取消全部已注册闹钟：门槛回权限页 + 「进入应用」后经 Lifecycle 回放触发 `rearmDailyAlarm` 直读数据库补注册（同时覆盖被强停场景） |
 | 状态刷新提速 | 权限页轮询 500ms → 200ms，授权返回后的状态翻转接近即时 |
+| 通知卡片点击失效修复 | 真机反馈「通知权限点『去开启』没反应」。根因：`RequestPermission` 弹窗在权限带 `USER_FIXED` 标记（曾被授权/拒绝后固定）时被系统静默吞掉，点击零反馈；且运行时权限显示已授权时卡片不可点，MIUI 自己的「允许通知」总开关无入口检查。修复：通知卡片改为**始终可点**（`forceClickable`），点击直达 `ACTION_APP_NOTIFICATION_SETTINGS`（实测 HyperOS 可用），与其余三张「点卡片 → 跳设置」行为一致 |
 
 真机验证（小米 2211133C / HyperOS）：
 

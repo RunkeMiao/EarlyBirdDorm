@@ -7,8 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -169,12 +167,6 @@ fun PermissionPromptScreen(
         }
     }
 
-    val notificationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        notificationGranted = granted
-    }
-
     val grantedCount = listOf(
         exactAlarmGranted,
         notificationGranted,
@@ -277,12 +269,13 @@ fun PermissionPromptScreen(
 
         PermissionCard(
             title = "通知权限",
-            description = "响铃与倒计时提醒需要通过通知栏展示。",
+            description = "响铃与倒计时提醒需要通过通知栏展示。点击可前往系统设置检查通知开关（部分机型应用内授权后仍需在系统中开启）。",
             icon = Icons.Rounded.NotificationsActive,
             isGranted = notificationGranted,
+            forceClickable = true,
             onClick = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    openNotificationSettings(context)
                 }
             }
         )
@@ -384,13 +377,14 @@ fun PermissionCard(
     description: String,
     icon: ImageVector,
     isGranted: Boolean,
+    forceClickable: Boolean = false,
     onClick: () -> Unit
 ) {
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         radius = 22.dp,
         elevated = false,
-        onClick = if (isGranted) null else onClick
+        onClick = if (isGranted && !forceClickable) null else onClick
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 15.dp),
@@ -457,6 +451,27 @@ fun hasRequiredRuntimePermissions(context: Context): Boolean =
     hasExactAlarmPermission(context) &&
         hasNotificationPermission(context) &&
         isIgnoringBatteryOptimizations(context)
+
+/** 打开应用的通知设置页。
+ *  不走 RequestPermission 授权弹窗：MIUI/HyperOS 对被拒过一次的权限会静默
+ *  拦截弹窗（点击无任何反应），设置页在所有机型上都可靠，与其余三张卡片
+ *  「点卡片 → 跳设置」的行为保持一致。 */
+fun openNotificationSettings(context: Context) {
+    android.util.Log.i("EarlyBirdAlarm", "跳转系统通知设置页")
+    val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    }
+    runCatching { context.startActivity(settingsIntent) }
+        .onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                )
+            }
+        }
+}
 
 /** 进入主界面的完整前置：三项可检测权限 + 自启动验证（结果验证/自述） */
 fun hasAllAlarmPrerequisites(context: Context): Boolean =
