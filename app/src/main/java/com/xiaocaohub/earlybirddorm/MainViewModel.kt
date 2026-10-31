@@ -123,31 +123,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmMember(id: Int, context: Context) {
         viewModelScope.launch {
-            // 以数据库为准：StateFlow 可能尚未反映广播线程的最新写入
-            val current = repository.getSettings()
-            if (current.phase != AlarmPhase.RINGING.name) return@launch
-
-            val currentConfirmedIds = parseIntCsv(current.confirmedIdsCsv)
-
-            if (id in currentConfirmedIds) return@launch
-
-            val updatedIds = currentConfirmedIds + id
-            val isAllConfirmed = updatedIds.size == DemoMembers.size
-
-            repository.updateSettings { 
-                it.copy(
-                    confirmedIdsCsv = updatedIds.sorted().joinToString(","),
-                    phase = if (isAllConfirmed) AlarmPhase.RESOLVED.name else it.phase,
-                    statusMessage = if (isAllConfirmed) {
-                        "四名成员全部确认，闹钟已解除！"
-                    } else {
-                        val name = DemoMembers.first { m -> m.id == id }.name
-                        "$name 已确认，还差 ${DemoMembers.size - updatedIds.size} 人。"
-                    }
-                )
-            }
-
-            if (isAllConfirmed) {
+            // 确认读改写收敛在 Repository（全屏响铃页/通知栏共用同一路径）
+            val allConfirmed = repository.confirmMember(id)
+            if (allConfirmed) {
                 AlarmScheduler.cancelReminder(context)
                 context.startService(
                     Intent(context, RingingService::class.java).apply {

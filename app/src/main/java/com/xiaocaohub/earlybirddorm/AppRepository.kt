@@ -48,6 +48,33 @@ class AppRepository private constructor(private val context: Context) {
         }
     }
 
+    // 一名成员确认清醒。返回 true 表示全员确认（调用方负责停铃/取消提醒）。
+    // 主界面、全屏响铃页、通知栏动作共用此路径
+    suspend fun confirmMember(id: Int): Boolean {
+        val current = getSettings()
+        if (current.phase != AlarmPhase.RINGING.name) return false
+
+        val confirmed = parseIntCsv(current.confirmedIdsCsv)
+        if (id in confirmed) return false
+
+        val updated = confirmed + id
+        val allConfirmed = updated.size == DemoMembers.size
+
+        updateSettings {
+            it.copy(
+                confirmedIdsCsv = updated.sorted().joinToString(","),
+                phase = if (allConfirmed) AlarmPhase.RESOLVED.name else it.phase,
+                statusMessage = if (allConfirmed) {
+                    "四名成员全部确认，闹钟已解除！"
+                } else {
+                    val name = DemoMembers.first { m -> m.id == id }.name
+                    "$name 已确认，还差 ${DemoMembers.size - updated.size} 人。"
+                }
+            )
+        }
+        return allConfirmed
+    }
+
     // 重置状态
     suspend fun resetState() {
         updateSettings { current ->

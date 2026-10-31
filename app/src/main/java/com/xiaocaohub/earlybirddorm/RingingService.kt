@@ -12,9 +12,19 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class RingingService : Service() {
 
@@ -27,6 +37,11 @@ class RingingService : Service() {
             
         const val ACTION_STOP_CONFIRMED =
             "com.xiaocaohub.earlybirddorm.STOP_CONFIRMED"
+
+        // 一名成员确认清醒（全屏响铃页/通知栏「我已清醒」共用），全员确认时停铃
+        const val ACTION_CONFIRM =
+            "com.xiaocaohub.earlybirddorm.CONFIRM_MEMBER"
+        const val EXTRA_MEMBER_ID = "member_id"
 
         private const val CHANNEL_ID = "early_bird_alarm"
         private const val NOTIFICATION_ID = 8102
@@ -59,9 +74,23 @@ class RingingService : Service() {
             // Called from the visible app; the notification also has a stop action.
             context.startService(intent)
         }
+
+        // 确认一名成员清醒（0=本机成员），全员确认时服务自行停铃
+        fun confirmMember(context: Context, memberId: Int) {
+            val intent = Intent(context, RingingService::class.java).apply {
+                action = ACTION_CONFIRM
+                putExtra(EXTRA_MEMBER_ID, memberId)
+            }
+            context.startService(intent)
+        }
     }
 
     private var player: MediaPlayer? = null
+
+    // 响铃伴随效果：振动（静音模式也要能叫醒）+ 渐进音量（20 秒从 25% 升满）
+    private var vibrator: Vibrator? = null
+    private var volumeRampJob: Job? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
         super.onCreate()
@@ -90,6 +119,19 @@ class RingingService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_CONFIRM -> {
+                // 成员确认清醒：确认读改写在 IO，全员确认才停铃
+                val memberId = intent.getIntExtra(EXTRA_MEMBER_ID, 0)
+                CoroutineScope(Dispatchers.IO).launch {
+                    val allConfirmed = AppRepository.getInstance(this@RingingService)
+                        .confirmMember(memberId)
+                    if (allConfirmed) {
+                        AlarmScheduler.cancelReminder(this@RingingService)
+                        withContext(Dispatchers.Main) { stopRinging() }
+                    }
+                }
+                return START_NOT_STICKY
+            }
 
             ACTION_START -> {
                 // 先进入前台，再执行较长时间的播放任务。
@@ -100,6 +142,16 @@ class RingingService : Service() {
                 )
 
                 startRinging()
+
+                // 拉起全屏响铃页（锁屏亮屏大按钮）；个别 ROM 受后台启动限制时
+                // 静默失败，通知栏操作仍然可用
+                runCatching {
+                    startActivity(
+                        Intent(this, RingingActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
             }
 
             else -> return START_NOT_STICKY
@@ -147,9 +199,37 @@ class RingingService : Service() {
                 start()
             }
             isPlaying = true
+            startRingingEffects()
         } catch (e: Exception) {
             e.printStackTrace()
             onPlaybackFailed("铃声播放失败")
+        }
+    }
+
+    // 振动 + 渐进音量：夜间静音也要能叫醒；音量 20 秒从 25% 升到 100%，
+    // 给"马上能醒"的人留出低冲击窗口
+    private fun startRingingEffects() {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+        this.vibrator = vibrator
+        runCatching {
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(longArrayOf(0, 900, 900), 0)
+            )
+        }
+
+        volumeRampJob?.cancel()
+        volumeRampJob = serviceScope.launch {
+            val steps = 20
+            for (i in 0..steps) {
+                val gain = 0.25f + 0.75f * (i.toFloat() / steps)
+                player?.setVolume(gain, gain)
+                if (i < steps) delay(1000)
+            }
         }
     }
 
@@ -203,9 +283,26 @@ class RingingService : Service() {
                     PendingIntent.FLAG_IMMUTABLE
         )
 
+        val confirmIntent = Intent(
+            this,
+            RingingService::class.java
+        ).apply {
+            action = ACTION_CONFIRM
+            putExtra(EXTRA_MEMBER_ID, 0)
+        }
+
+        val confirmPendingIntent = PendingIntent.getService(
+            this,
+            8105,
+            confirmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // 响铃中点通知/全屏意图都进全屏响铃页（大按钮操作），而非主界面
         val openIntent = Intent(
             this,
-            MainActivity::class.java
+            RingingActivity::class.java
         )
 
         val openPendingIntent = PendingIntent.getActivity(
@@ -229,6 +326,11 @@ class RingingService : Service() {
                 android.R.drawable.ic_media_pause,
                 "暂时停止本轮",
                 stopPendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_menu_today,
+                "我已清醒",
+                confirmPendingIntent
             )
             .build()
     }
@@ -266,6 +368,10 @@ class RingingService : Service() {
 
     private fun releasePlayer() {
         isPlaying = false
+        volumeRampJob?.cancel()
+        volumeRampJob = null
+        runCatching { vibrator?.cancel() }
+        vibrator = null
         player?.let {
             try {
                 if (it.isPlaying) {
