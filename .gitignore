@@ -16,3 +16,4 @@
 .kotlin/
 local.properties
 app/build/
+.mimocode/

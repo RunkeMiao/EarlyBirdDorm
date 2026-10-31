@@ -28,7 +28,8 @@ class AppRepository private constructor(private val context: Context) {
         update: (AppSettingsEntity) -> AppSettingsEntity
     ): AppSettingsEntity {
         return withContext(Dispatchers.IO) {
-            val current = getSettings()
+            // 直接读 DAO，避免再包一层 withContext
+            val current = dao.getSettings() ?: AppSettingsEntity()
             val updated = update(current)
             dao.save(updated)
             updated

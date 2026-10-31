@@ -30,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,29 +43,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 澎湃OS 4「液态玻璃」设计系统 v2。
+ * 液态玻璃设计系统 v2，色板对齐主应用的暖橙 + 森林绿体系。
  *
- * 画布：浅蓝灰渐变 + 预模糊光斑（API31+ 真正 RenderEffect 模糊，低版本径向叠加已足够柔和）。
+ * 画布：暖纸灰渐变 + 预模糊光斑（API31+ 真正 RenderEffect 模糊，低版本径向叠加已足够柔和）。
  * 玻璃：半透明渐变填充 + 发丝渐变描边 + 顶部镜面高光 + 双层环境阴影。
  * 组件：GlassCard / AccentButton / GlassPillButton / StatusPill / IconChip / SectionHeader。
  */
 object Liquid {
-    // 画布
-    val CanvasTop = Color(0xFFF3F6FC)
-    val CanvasBottom = Color(0xFFE8ECF7)
+    // 画布（对齐主应用 Paper 色）
+    val CanvasTop = Color(0xFFF6F4EF)
+    val CanvasBottom = Color(0xFFEDE9E2)
 
-    // 墨色
-    val Ink = Color(0xFF171B2A)
-    val InkSecondary = Color(0xFF878EA1)
+    // 墨色（对齐主应用 Ink / Muted）
+    val Ink = Color(0xFF17231F)
+    val InkSecondary = Color(0xFF7C8580)
 
-    // 强调：小米蓝双色渐变
-    val Accent = Color(0xFF3B7DFF)
-    val AccentDeep = Color(0xFF1F5FE0)
-    val AccentSoft = Color(0xFFE8F0FF)
+    // 强调：主应用暖橙
+    val Accent = Color(0xFFF47A4B)
+    val AccentDeep = Color(0xFFD9623A)
+    val AccentSoft = Color(0xFFFFE7DC)
 
-    // 状态
-    val Success = Color(0xFF0F8A4E)
-    val SuccessSoft = Color(0xFFDFF6EA)
+    // 状态（对齐主应用 Green / Forest）
+    val Success = Color(0xFF36795D)
+    val SuccessSoft = Color(0xFFDCEBE2)
     val Warning = Color(0xFFB87618)
     val WarningSoft = Color(0xFFFFF1DF)
 
@@ -76,27 +75,30 @@ object Liquid {
     val GlassStrokeTop = Color.White.copy(alpha = 0.95f)
     val GlassStrokeBottom = Color.White.copy(alpha = 0.28f)
 
-    // 光斑（含一抹晨曦暖色）
-    val BlobBlue = Color(0xFF4C7DFF)
-    val BlobCyan = Color(0xFF56C8F8)
-    val BlobViolet = Color(0xFFA78BFA)
+    // 光斑（晨曦暖色为主）
+    val BlobBlue = Color(0xFFF47A4B)
+    val BlobCyan = Color(0xFF8BC9A5)
+    val BlobViolet = Color(0xFFB8A6E0)
     val BlobDawn = Color(0xFFFFC98A)
 
-    val CanvasBrush: Brush
-        get() = Brush.verticalGradient(listOf(CanvasTop, CanvasBottom))
+    // Brush 只建一次，避免每次 get() 都分配
+    val CanvasBrush: Brush = Brush.verticalGradient(listOf(CanvasTop, CanvasBottom))
 
-    val GlassFill: Brush
-        get() = Brush.verticalGradient(listOf(GlassFillTop, GlassFillBottom))
+    val GlassFill: Brush = Brush.verticalGradient(listOf(GlassFillTop, GlassFillBottom))
 
-    val GlassStroke: Brush
-        get() = Brush.verticalGradient(listOf(GlassStrokeTop, GlassStrokeBottom))
+    val GlassStroke: Brush = Brush.verticalGradient(listOf(GlassStrokeTop, GlassStrokeBottom))
 
-    val AccentGradient: Brush
-        get() = Brush.linearGradient(
-            colors = listOf(Accent, AccentDeep),
-            start = Offset(0f, 0f),
-            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-        )
+    val AccentGradient: Brush = Brush.linearGradient(
+        colors = listOf(Accent, AccentDeep),
+        start = Offset(0f, 0f),
+        end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+    )
+
+    val GlassHighlight: Brush = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = 0.60f),
+        0.035f to Color.Transparent,
+        1f to Color.Transparent
+    )
 }
 
 // region 背景
@@ -153,17 +155,21 @@ private fun DrawScope.drawSoftBlob(
     color: Color,
     maxAlpha: Float
 ) {
-    val steps = 14
-    for (i in steps downTo 1) {
-        val fraction = i.toFloat() / steps
-        val alpha = maxAlpha * (1f - fraction) * (1f - fraction)
-        if (alpha <= 0.004f) continue
-        drawCircle(
-            color = color.copy(alpha = alpha),
-            radius = radius * fraction,
-            center = center
-        )
-    }
+    // 径向渐变一次画完：原来 14 层同心圆 ×4 个光斑 = 56 次 drawCircle，
+    // 权限页每帧重绘开销大；渐变只有 1 次绘制，视觉衰减曲线等价
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                color.copy(alpha = maxAlpha),
+                color.copy(alpha = maxAlpha * 0.35f),
+                color.copy(alpha = 0f)
+            ),
+            center = center,
+            radius = radius
+        ),
+        radius = radius,
+        center = center
+    )
 }
 
 // endregion
@@ -194,11 +200,6 @@ fun GlassCard(
     }
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (elevated) 14.dp else 0.dp,
-                shape = shape,
-                clip = false
-            )
             .clip(shape)
             .background(Liquid.GlassFill)
             .border(width = 1.dp, brush = Liquid.GlassStroke, shape = shape)
@@ -207,14 +208,7 @@ fun GlassCard(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clip(shape)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.60f),
-                        0.035f to Color.Transparent,
-                        1f to Color.Transparent
-                    )
-                )
+                .background(Liquid.GlassHighlight)
         )
         Column(content = content)
     }
@@ -224,7 +218,7 @@ fun GlassCard(
 
 // region 按钮
 
-/** 主操作：小米蓝渐变胶囊按钮，启用时带蓝色光晕。 */
+/** 主操作：暖橙渐变胶囊按钮，启用时带同色光晕。 */
 @Composable
 fun AccentButton(
     text: String,
@@ -234,19 +228,13 @@ fun AccentButton(
     height: Dp = 54.dp,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(height / 2)
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (enabled) 10.dp else 0.dp,
-                shape = RoundedCornerShape(height / 2),
-                clip = false
-            )
-            .clip(RoundedCornerShape(height / 2))
-            .background(
-                if (enabled) Liquid.AccentGradient
-                else Brush.horizontalGradient(
-                    listOf(Liquid.AccentSoft, Liquid.AccentSoft)
-                )
+            .clip(shape)
+            .then(
+                if (enabled) Modifier.background(Liquid.AccentGradient)
+                else Modifier.background(Liquid.AccentSoft)
             )
             .clickable(enabled = enabled, onClick = onClick)
             .height(height)
@@ -336,11 +324,6 @@ fun CircleStepButton(
     Box(
         modifier = modifier
             .size(52.dp)
-            .shadow(
-                elevation = 6.dp,
-                shape = CircleShape,
-                clip = false
-            )
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.70f))
             .border(1.dp, Liquid.GlassStroke, CircleShape)

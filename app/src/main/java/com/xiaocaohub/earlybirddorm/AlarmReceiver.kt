@@ -15,6 +15,9 @@ class AlarmReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "EarlyBirdAlarm"
+
+        // 无人确认时最多连响 90 轮（约 90 分钟），避免整夜循环耗电
+        private const val MAX_REMINDER_ROUNDS = 90
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -90,6 +93,26 @@ class AlarmReceiver : BroadcastReceiver() {
                     confirmed.size >= DemoMembers.size
                 ) {
                     Log.i(TAG, "提醒闹钟触发，但连坐已结束，终止提醒循环")
+                    return@launch
+                }
+
+                if (current.round >= MAX_REMINDER_ROUNDS) {
+                    Log.w(TAG, "提醒轮次已达上限 $MAX_REMINDER_ROUNDS，终止本轮连坐")
+                    repository.updateSettings {
+                        it.copy(
+                            phase = AlarmPhase.IDLE.name,
+                            statusMessage = "已连响 ${MAX_REMINDER_ROUNDS} 轮仍未全员确认，本轮结束。"
+                        )
+                    }
+                    AlarmScheduler.cancelReminder(context)
+                    // 用 STOP_CONFIRMED：STOP 会再排一轮提醒，与终止语义矛盾
+                    runCatching {
+                        context.startService(
+                            Intent(context, RingingService::class.java).apply {
+                                action = RingingService.ACTION_STOP_CONFIRMED
+                            }
+                        )
+                    }
                     return@launch
                 }
 

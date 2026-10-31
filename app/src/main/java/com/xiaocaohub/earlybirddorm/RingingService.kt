@@ -31,6 +31,16 @@ class RingingService : Service() {
         private const val CHANNEL_ID = "early_bird_alarm"
         private const val NOTIFICATION_ID = 8102
 
+        // 供 UI 判断响铃服务是否正在播放，避免暂停后被重新拉响
+        @Volatile
+        var isPlaying: Boolean = false
+            private set
+
+        // 用户在通知栏/应用内主动暂停本轮后置位，提醒闹钟重新拉响时清除
+        @Volatile
+        var isPausedByUser: Boolean = false
+            private set
+
         fun startFromApp(context: Context) {
             val intent = Intent(context, RingingService::class.java).apply {
                 action = ACTION_START
@@ -67,6 +77,7 @@ class RingingService : Service() {
 
             ACTION_STOP -> {
                 // 暂停当前响铃，但尚未全员确认，安排一分钟后提醒
+                isPausedByUser = true
                 AlarmScheduler.scheduleReminder(this)
                 stopRinging()
                 return START_NOT_STICKY
@@ -82,6 +93,7 @@ class RingingService : Service() {
 
             ACTION_START -> {
                 // 先进入前台，再执行较长时间的播放任务。
+                isPausedByUser = false
                 startForeground(
                     NOTIFICATION_ID,
                     buildNotification()
@@ -108,7 +120,7 @@ class RingingService : Service() {
         )
 
         if (uri == null) {
-            stopRinging()
+            onPlaybackFailed("系统没有可用的闹钟铃声")
             return
         }
 
@@ -127,17 +139,52 @@ class RingingService : Service() {
                 isLooping = true
 
                 setOnErrorListener { _, _, _ ->
-                    stopRinging()
+                    onPlaybackFailed("铃声播放出错")
                     true
                 }
 
                 prepare()
                 start()
             }
+            isPlaying = true
         } catch (e: Exception) {
             e.printStackTrace()
-            stopRinging()
+            onPlaybackFailed("铃声播放失败")
         }
+    }
+
+    // 响铃失败不能无声退出：保留错误通知并续订提醒，
+    // 连坐流程仍会推进，避免闹钟悄悄死掉
+    private fun onPlaybackFailed(reason: String) {
+        releasePlayer()
+
+        AlarmScheduler.scheduleReminder(this)
+
+        val manager = getSystemService(
+            Context.NOTIFICATION_SERVICE
+        ) as NotificationManager
+
+        manager.notify(
+            NOTIFICATION_ID,
+            NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle("早八闹钟 · 响铃异常")
+                .setContentText("$reason，请打开应用处理。")
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        this,
+                        8104,
+                        Intent(this, MainActivity::class.java),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+                .build()
+        )
+
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
     }
 
     private fun buildNotification(): Notification {
@@ -218,6 +265,7 @@ class RingingService : Service() {
     }
 
     private fun releasePlayer() {
+        isPlaying = false
         player?.let {
             try {
                 if (it.isPlaying) {
