@@ -176,6 +176,17 @@
 
 HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 不影响 `canScheduleExactAlarms()`（uid/pkg 分层脱钩）；`pm revoke` 对该权限报 "not a changeable permission type"；MIUI 的「USB 调试（安全设置）」关闭后 `input tap`/`keyevent` 全部 SecurityException；stopped 状态应用的 BOOT_COMPLETED 会在下次启动时补投（首次启动收到真实 BOOT_COMPLETED 属正常行为）。
 
+### 启动提速：原生遮罩 + 检测异步化（2026-10-31，用户反馈「开 App 权限检测拖慢启动」）
+
+| 项 | 内容 |
+|---|---|
+| 原生启动遮罩 | 接入 `androidx.core:core-splashscreen`（`Theme.EarlyBirdDorm.Starting`，与主界面同底色 `liquid_canvas` 无缝衔接），冷启动先展示系统遮罩（居中应用图标） |
+| 权限门槛异步化 | 冷启动时 `hasAllAlarmPrerequisites`（SharedPreferences 首次加载 + 4 项系统服务检查）从首帧同步路径移出，改 `Dispatchers.IO` 异步执行，与 Room 首包并行就绪 |
+| 揭幕时机 | `setKeepOnScreenCondition` 盖住初始化期：主界面等 Room 就绪后揭幕（顺带根治默认值闪现）；权限页路径门槛一出结果即揭幕 |
+| 主题 | MainActivity 挂 Starting 主题，`installSplashScreen()` 后由 `postSplashScreenTheme` 还原 `Theme.EarlyBirdDorm` |
+
+真机验证（视觉子代理逐帧分类）：0.35s/1.08s 为启动遮罩（纯色底+居中图标）→ 1.65s 图标交叉渐隐过渡 → 2.19s 完整主界面；无空白帧、无默认值闪现。此前冷启动是 1.5–3 秒纯色空白窗。注意 `am start -W` 的 TotalTime 在 keepOnScreenCondition 下口径失真（首帧计到遮罩揭幕后），启动观感应以遮罩出现时刻衡量；`uiautomator dump` 会阻塞等窗口空闲，不适合做启动时间线探针，应用 `screencap` 抓帧。
+
 
 
 ## 遗留风险与说明

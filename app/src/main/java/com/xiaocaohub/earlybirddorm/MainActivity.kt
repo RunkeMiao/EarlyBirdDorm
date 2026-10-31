@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -129,6 +130,11 @@ private val WheelHighlightShape = RoundedCornerShape(14.dp)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 系统原生启动遮罩：初始化（权限门槛 + Room 首包）期间显示应用图标，
+        // 内容就绪后由 onInitialized 置位揭幕，避免空白窗与默认值闪现
+        val splashScreen = installSplashScreen()
+        var initialized by mutableStateOf(false)
+        splashScreen.setKeepOnScreenCondition { !initialized }
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true); setTurnScreenOn(true)
@@ -140,7 +146,7 @@ class MainActivity : ComponentActivity() {
                 android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
         )
         requestHighRefreshRate()
-        setContent { EarlyBirdTheme { EarlyBirdApp() } }
+        setContent { EarlyBirdTheme { EarlyBirdApp(onInitialized = { initialized = true }) } }
     }
 
     // 声明要用设备最高刷新率（120Hz）：系统帧率分档默认 normal=60，
@@ -198,17 +204,34 @@ fun EarlyBirdTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun EarlyBirdApp() {
+private fun EarlyBirdApp(onInitialized: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-    // 冷启动时除了完成标记，还要实测权限（含自启动结果验证）：用户可能中途关掉过
-    var permissionsGranted by remember {
-        mutableStateOf(
+    val viewModel: MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val settingsLoaded by viewModel.settingsLoaded.collectAsState()
+
+    // 权限门槛异步化：SharedPreferences 首次加载与 4 项系统服务检查移出首帧，
+    // 与 Room 首包数据并行就绪，期间由系统启动遮罩覆盖
+    var permissionsGranted by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) {
+        permissionsGranted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.getBoolean(KEY_PERMISSION_SETUP_COMPLETED, false) &&
                 hasAllAlarmPrerequisites(context)
-        )
+        }
     }
-    if (!permissionsGranted) {
+
+    val gate = permissionsGranted
+    if (gate == null) return  // 启动遮罩仍在，等待门槛结果
+
+    // SharedPreferences 已在 IO 线程加载过，此处为进程缓存命中，无磁盘 IO
+    val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
+    // 揭幕时机：权限页不依赖 Room；主界面必须等 Room 就绪（防默认值闪现）
+    LaunchedEffect(gate, settingsLoaded) {
+        if (!gate || settingsLoaded) onInitialized()
+    }
+
+    if (!gate) {
         PermissionPromptScreen(onAllPermissionsGranted = {
             prefs.edit { putBoolean(KEY_PERMISSION_SETUP_COMPLETED, true) }; permissionsGranted = true
         })
@@ -216,11 +239,9 @@ private fun EarlyBirdApp() {
     }
     val pagerState = rememberPagerState(pageCount = { AppPage.entries.size })
     val scope = rememberCoroutineScope()
-    val viewModel: MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val settings by viewModel.settings.collectAsState()
-    val settingsLoaded by viewModel.settingsLoaded.collectAsState()
     if (!settingsLoaded) {
-        // Room 数据到位前不渲染主界面：否则首帧会闪现默认值（07:00）再跳到真实时间
+        // 兜底分支：正常情况下遮罩揭幕时 Room 已就绪，用户看不到这里
         Box(Modifier.fillMaxSize())
         return
     }

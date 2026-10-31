@@ -4,4 +4,12 @@
     <style name="Theme.EarlyBirdDorm" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/liquid_canvas</item>
     </style>
+
+    <!-- 系统原生启动遮罩（SplashScreen API）：冷启动初始化期间显示应用图标，
+         与 App 主题同底色无缝衔接；installSplashScreen() 后由 postSplashScreenTheme 还原 -->
+    <style name="Theme.EarlyBirdDorm.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/liquid_canvas</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.EarlyBirdDorm</item>
+    </style>
 </resources>
