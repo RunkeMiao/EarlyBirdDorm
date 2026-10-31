@@ -637,7 +637,13 @@ private fun AlarmPage(
     var creating by remember { mutableStateOf(false) }
 
     if (creating || editing != null) {
+        // 返回键/手势直接退出编辑器（编辑器状态下切走 tab 会保留状态，避免卡死）
+        androidx.activity.compose.BackHandler {
+            creating = false
+            editing = null
+        }
         AlarmEditor(
+            modifier = modifier,
             alarm = editing,
             onCancel = { creating = false; editing = null },
             onSave = { time, days, label, enabled ->
@@ -758,6 +764,7 @@ private fun repeatSummary(days: Set<Int>): String {
 
 @Composable
 private fun AlarmEditor(
+    modifier: Modifier,
     alarm: AlarmEntity?,
     onCancel: () -> Unit,
     onSave: (String, Set<Int>, String, Boolean) -> Unit,
@@ -779,7 +786,7 @@ private fun AlarmEditor(
     val labels = listOf("一", "二", "三", "四", "五", "六", "日")
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -1106,7 +1113,7 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
                 ) {
                     Text("加入宿舍", fontWeight = FontWeight.Bold, color = Ink)
                     Text("输入舍友分享的 6 位邀请码", color = Muted, fontSize = 12.sp)
-                    DormTextField(value = joinCode, onValueChange = { joinCode = it }, label = "邀请码")
+                    DormTextField(value = joinCode, onValueChange = { joinCode = it }, label = "邀请码", dark = false)
                     DormActionButton(text = "加入宿舍", enabled = joinCode.isNotBlank(), dark = false) {
                         scope.launch {
                             when (val r = userRepository.joinDorm(joinCode)) {
@@ -1187,7 +1194,7 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
 }
 
 @Composable
-private fun DormTextField(value: String, onValueChange: (String) -> Unit, label: String) {
+private fun DormTextField(value: String, onValueChange: (String) -> Unit, label: String, dark: Boolean = true) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1195,15 +1202,28 @@ private fun DormTextField(value: String, onValueChange: (String) -> Unit, label:
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Color(0xFFFFB28D),
-            unfocusedBorderColor = Color.White.copy(.24f),
-            focusedLabelColor = Color(0xFFFFB28D),
-            unfocusedLabelColor = Color.White.copy(.5f),
-            focusedTextColor = Color.White,
-            unfocusedTextColor = Color.White.copy(.85f),
-            cursorColor = Color(0xFFFFB28D)
-        )
+        colors = if (dark) {
+            OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFFFFB28D),
+                unfocusedBorderColor = Color.White.copy(.24f),
+                focusedLabelColor = Color(0xFFFFB28D),
+                unfocusedLabelColor = Color.White.copy(.5f),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White.copy(.85f),
+                cursorColor = Color(0xFFFFB28D)
+            )
+        } else {
+            // 浅色卡片用深色文字，保证可读（白字白底是事故）
+            OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Liquid.AccentDeep,
+                unfocusedBorderColor = Muted.copy(alpha = 0.5f),
+                focusedLabelColor = Liquid.AccentDeep,
+                unfocusedLabelColor = Muted,
+                focusedTextColor = Ink,
+                unfocusedTextColor = Ink,
+                cursorColor = Liquid.AccentDeep
+            )
+        }
     )
 }
 
