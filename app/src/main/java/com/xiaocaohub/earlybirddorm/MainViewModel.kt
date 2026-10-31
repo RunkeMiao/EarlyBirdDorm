@@ -65,9 +65,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 用它注册会把用户真实设置覆盖成默认值
     fun rearmAllAlarms(context: Context) {
         viewModelScope.launch {
+            // 联机模式：先拉服务端闹钟配置整表对齐，再统一注册，
+            // 保证宿舍各端的闹钟内容与响铃时间一致
+            if (Backend.isRemote) {
+                val dormId = repository.myDormId()
+                if (dormId != null) {
+                    when (val r = Backend.api.pullAlarms(dormId)) {
+                        is ApiResult.Ok -> if (r.data.isNotEmpty()) {
+                            repository.listAllAlarms().forEach {
+                                AlarmScheduler.cancelAlarm(context, it.id)
+                            }
+                            repository.replaceAllAlarms(r.data)
+                        }
+                        is ApiResult.Err -> Unit
+                    }
+                }
+            }
             repository.listEnabledAlarms().forEach { alarm ->
                 scheduleOrFail(context, alarm)
             }
+        }
+    }
+
+    // 闹钟变更后整表推送到服务端（联机模式；失败静默，下次拉取会回补）
+    private fun pushAlarmsToServer() {
+        viewModelScope.launch {
+            if (!Backend.isRemote) return@launch
+            val dormId = repository.myDormId() ?: return@launch
+            runCatching { Backend.api.pushAlarms(dormId, repository.listAllAlarms()) }
         }
     }
 
@@ -94,6 +119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 repository.findAlarm(id)?.let { scheduleOrFail(context, it) }
             }
+            pushAlarmsToServer()
         }
     }
 
@@ -120,6 +146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 AlarmScheduler.cancelAlarm(context, id)
             }
+            pushAlarmsToServer()
         }
     }
 
@@ -132,6 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 AlarmScheduler.cancelAlarm(context, id)
             }
+            pushAlarmsToServer()
         }
     }
 
@@ -139,6 +167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteAlarm(id)
             AlarmScheduler.cancelAlarm(context, id)
+            pushAlarmsToServer()
         }
     }
 
@@ -156,8 +185,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             while (true) {
                                 kotlinx.coroutines.delay(6000)
                                 val dormId = repository.myDormId() ?: continue
+                                // 只认本次响铃会话之后的确认（留 2 分钟时钟容差），
+                                // 防止当天早前回合的旧记录泄漏成"自动确认"
+                                val since = repository.ringingSessionStart() - 120_000L
                                 when (val r =
-                                    Backend.api.fetchConfirmedUserIds(dormId, todayString())) {
+                                    Backend.api.fetchConfirmedUserIds(dormId, todayString(), since)) {
                                     is ApiResult.Ok -> {
                                         if (repository.mergeConfirmedUserIds(r.data)) {
                                             AlarmScheduler.cancelReminder(getApplication())
@@ -204,6 +236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startSimulation(context: Context) {
         viewModelScope.launch {
+            repository.markRingingSessionStart()
             repository.updateSettings {
                 it.copy(
                     confirmedIdsCsv = "",

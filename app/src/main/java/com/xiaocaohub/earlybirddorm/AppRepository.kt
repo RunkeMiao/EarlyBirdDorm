@@ -2,6 +2,7 @@ package com.xiaocaohub.earlybirddorm
 
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -43,6 +44,7 @@ class AppRepository private constructor(private val context: Context) {
 
     // 每日闹钟触发时调用：进入响铃状态，清空昨日确认记录，轮次重新从 1 计数
     suspend fun updatePhaseToRinging() {
+        markRingingSessionStart()
         updateSettings { current ->
             current.copy(
                 phase = AlarmPhase.RINGING.name,
@@ -52,6 +54,20 @@ class AppRepository private constructor(private val context: Context) {
             )
         }
     }
+
+    // ============ 响铃会话标记（联机确认按会话过滤） ============
+
+    // 记录本次响铃会话开始时刻：拉取别端确认时只认该时刻之后的记录，
+    // 否则当天早前回合的确认会泄漏进新一回合（出现"没点就已确认"）
+    fun markRingingSessionStart() {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putLong(KEY_RINGING_SESSION_START, System.currentTimeMillis())
+        }
+    }
+
+    fun ringingSessionStart(): Long =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_RINGING_SESSION_START, 0L)
 
     // ============ 连坐确认（成员身份 = userId；未入宿舍时为演示成员 "0".."3"） ============
 
@@ -166,6 +182,14 @@ class AppRepository private constructor(private val context: Context) {
     suspend fun findAlarm(id: Long): AlarmEntity? = alarms.findById(id)
 
     suspend fun listEnabledAlarms(): List<AlarmEntity> = alarms.listEnabled()
+
+    suspend fun listAllAlarms(): List<AlarmEntity> = alarms.list()
+
+    // 闹钟跨端同步：整表替换本地内容（调用方负责先取消旧注册再重新注册）
+    suspend fun replaceAllAlarms(list: List<AlarmEntity>) {
+        alarms.list().forEach { alarms.delete(it.id) }
+        list.forEach { alarms.insert(it) }
+    }
 
     suspend fun insertAlarm(alarm: AlarmEntity): Long = alarms.insert(alarm)
 

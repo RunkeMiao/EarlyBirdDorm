@@ -166,7 +166,8 @@ class RemoteApi(
 
     override suspend fun fetchConfirmedUserIds(
         dormId: String,
-        date: String
+        date: String,
+        since: Long
     ): ApiResult<Set<String>> {
         return when (val r = call("GET", "/api/dorms/$dormId/confirmations")) {
             is ApiResult.Ok -> {
@@ -175,12 +176,65 @@ class RemoteApi(
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val item = arr.getJSONObject(i)
-                        if (item.optString("date") == date) {
+                        // 同一天 + 本次响铃会话之后的记录才算数，
+                        // 否则旧会话的确认会泄漏进新一回合（自动确认 bug）
+                        if (item.optString("date") == date &&
+                            item.optLong("confirmedAt", 0L) >= since
+                        ) {
                             ids.add(item.getString("userId"))
                         }
                     }
                 }
                 ApiResult.Ok(ids)
+            }
+            is ApiResult.Err -> r
+        }
+    }
+
+    // ============ 闹钟配置同步 ============
+
+    override suspend fun pushAlarms(
+        dormId: String,
+        alarms: List<AlarmEntity>
+    ): ApiResult<Unit> {
+        val arr = org.json.JSONArray()
+        alarms.forEach { a ->
+            arr.put(
+                JSONObject()
+                    .put("time", a.time)
+                    .put("repeatDaysCsv", a.repeatDaysCsv)
+                    .put("enabled", a.enabled)
+                    .put("label", a.label)
+                    .put("isGroupAlarm", a.isGroupAlarm)
+            )
+        }
+        val payload = JSONObject().put("alarms", arr)
+        return when (val r = call("POST", "/api/dorms/$dormId/alarms", payload)) {
+            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Err -> r
+        }
+    }
+
+    override suspend fun pullAlarms(dormId: String): ApiResult<List<AlarmEntity>> {
+        return when (val r = call("GET", "/api/dorms/$dormId/alarms")) {
+            is ApiResult.Ok -> {
+                val arr = r.data.optJSONArray("alarms")
+                val list = mutableListOf<AlarmEntity>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        list.add(
+                            AlarmEntity(
+                                time = o.optString("time", "07:00"),
+                                repeatDaysCsv = o.optString("repeatDaysCsv", "1,2,3,4,5"),
+                                enabled = o.optBoolean("enabled", true),
+                                label = o.optString("label", ""),
+                                isGroupAlarm = o.optBoolean("isGroupAlarm", true)
+                            )
+                        )
+                    }
+                }
+                ApiResult.Ok(list)
             }
             is ApiResult.Err -> r
         }
