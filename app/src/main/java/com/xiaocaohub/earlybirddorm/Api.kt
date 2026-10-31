@@ -31,6 +31,12 @@ interface Api {
     suspend fun joinDorm(inviteCode: String, userId: String): ApiResult<DormEntity>
 
     suspend fun leaveDorm(dormId: String, userId: String): ApiResult<Unit>
+
+    // 连坐确认事件同步：本机确认上报、拉取当日全员确认集合。
+    // 单机模式为无操作；联机模式走服务端，弱网时本地先行、拉取时并集合并
+    suspend fun postConfirmation(dormId: String, round: Int, date: String): ApiResult<Unit>
+
+    suspend fun fetchConfirmedUserIds(dormId: String, date: String): ApiResult<Set<String>>
 }
 
 // ============ 后端接入点 ============
@@ -43,6 +49,7 @@ const val DEFAULT_SERVER_URL = "http://192.168.183.168:8787"
 internal const val KEY_SYNC_ENABLED = "sync_enabled"
 internal const val KEY_SYNC_BASE_URL = "sync_base_url"
 internal const val KEY_SESSION_TOKEN = "session_token"
+internal const val KEY_SESSION_USER_ID = "session_user_id"
 
 object Backend {
     private lateinit var appContext: android.content.Context
@@ -225,6 +232,18 @@ class LocalApi(private val db: AppDatabase) : Api {
         }
         return ApiResult.Ok(Unit)
     }
+
+    // 单机模式无跨端同步
+    override suspend fun postConfirmation(
+        dormId: String,
+        round: Int,
+        date: String
+    ): ApiResult<Unit> = ApiResult.Ok(Unit)
+
+    override suspend fun fetchConfirmedUserIds(
+        dormId: String,
+        date: String
+    ): ApiResult<Set<String>> = ApiResult.Ok(emptySet())
 }
 
 // ============ 工具 ============

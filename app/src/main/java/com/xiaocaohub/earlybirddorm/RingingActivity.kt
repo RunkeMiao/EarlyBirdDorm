@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
@@ -84,7 +85,18 @@ private fun RingingScreen(onDismiss: () -> Unit) {
         }
     }
 
-    val confirmed = remember(settings.confirmedIdsCsv) { parseIntCsv(settings.confirmedIdsCsv) }
+    val confirmed = remember(settings.confirmedIdsCsv) { parseStringCsv(settings.confirmedIdsCsv) }
+
+    // 成员视图：真实宿舍成员优先，未入宿舍回落演示成员（每 2 秒刷新一次）
+    val members by produceState(initialValue = emptyList<MemberView>()) {
+        while (true) {
+            value = repository.memberViews()
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+    val selfId = members.firstOrNull { it.isMe }?.id
+    val selfConfirmed = selfId != null && selfId in confirmed
+    val matched = confirmed.count { id -> members.any { it.id == id } }
     val phase = remember(settings.phase) {
         runCatching { AlarmPhase.valueOf(settings.phase) }.getOrDefault(AlarmPhase.IDLE)
     }
@@ -132,7 +144,7 @@ private fun RingingScreen(onDismiss: () -> Unit) {
         )
         Spacer(Modifier.height(26.dp))
         Text(
-            text = "${confirmed.size} / ${DemoMembers.size}",
+            text = "$matched / ${members.size}",
             color = Color.White,
             fontSize = 56.sp,
             fontWeight = FontWeight.Bold
@@ -142,11 +154,12 @@ private fun RingingScreen(onDismiss: () -> Unit) {
 
         if (phase == AlarmPhase.RINGING) {
             BigRingingButton(
-                text = if (0 in confirmed) "我已确认 · 等待室友" else "我已清醒并下床",
-                filled = 0 !in confirmed,
-                enabled = 0 !in confirmed
+                text = if (selfConfirmed) "我已确认 · 等待室友" else "我已清醒并下床",
+                filled = !selfConfirmed,
+                enabled = !selfConfirmed && selfId != null
             ) {
-                RingingService.confirmMember(context, 0)
+                // 不带成员 id：服务解析为本人（真实 userId / 演示 "0"）
+                RingingService.confirmMember(context, null)
             }
             Spacer(Modifier.height(12.dp))
             BigRingingButton(text = "暂停本轮", filled = false, enabled = !paused) {
@@ -157,7 +170,7 @@ private fun RingingScreen(onDismiss: () -> Unit) {
             Text(text = "今天的室友", color = RingingTextDim, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                DemoMembers.filter { it.id != 0 }.forEach { member ->
+                members.filter { !it.isMe }.forEach { member ->
                     val done = member.id in confirmed
                     Box(
                         modifier = Modifier
@@ -165,6 +178,7 @@ private fun RingingScreen(onDismiss: () -> Unit) {
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (done) Color(0xFF27402F) else RingingCard)
                             .clickable(enabled = !done) {
+                                // 真实成员在各自手机确认（联机同步）；点按代确认用于单机测试
                                 RingingService.confirmMember(context, member.id)
                             }
                             .padding(vertical = 12.dp),

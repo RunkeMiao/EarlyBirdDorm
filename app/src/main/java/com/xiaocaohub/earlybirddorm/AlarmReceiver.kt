@@ -85,11 +85,12 @@ class AlarmReceiver : BroadcastReceiver() {
             try {
                 val repository = AppRepository.getInstance(context)
                 val current = repository.getSettings()
-                val confirmed = parseIntCsv(current.confirmedIdsCsv)
+                val confirmed = parseStringCsv(current.confirmedIdsCsv)
+                val memberCount = repository.memberViews().size
 
                 if (
                     current.phase != AlarmPhase.RINGING.name ||
-                    confirmed.size >= DemoMembers.size
+                    confirmed.size >= memberCount
                 ) {
                     Log.i(TAG, "提醒闹钟触发，但连坐已结束，终止提醒循环")
                     return@launch

@@ -150,6 +150,42 @@ class RemoteApi(
         }
     }
 
+    // ============ 确认事件同步 ============
+
+    override suspend fun postConfirmation(
+        dormId: String,
+        round: Int,
+        date: String
+    ): ApiResult<Unit> {
+        val payload = JSONObject().put("round", round).put("date", date)
+        return when (val r = call("POST", "/api/dorms/$dormId/confirmations", payload)) {
+            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Err -> r
+        }
+    }
+
+    override suspend fun fetchConfirmedUserIds(
+        dormId: String,
+        date: String
+    ): ApiResult<Set<String>> {
+        return when (val r = call("GET", "/api/dorms/$dormId/confirmations")) {
+            is ApiResult.Ok -> {
+                val arr = r.data.optJSONArray("confirmations")
+                val ids = mutableSetOf<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        if (item.optString("date") == date) {
+                            ids.add(item.getString("userId"))
+                        }
+                    }
+                }
+                ApiResult.Ok(ids)
+            }
+            is ApiResult.Err -> r
+        }
+    }
+
     // ============ 缓存回写 ============
 
     // 拉取服务端「我的账号 + 我的宿舍」并回写本地表，

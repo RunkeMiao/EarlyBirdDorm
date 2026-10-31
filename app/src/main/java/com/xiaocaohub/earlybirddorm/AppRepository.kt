@@ -53,27 +53,92 @@ class AppRepository private constructor(private val context: Context) {
         }
     }
 
+    // ============ 连坐确认（成员身份 = userId；未入宿舍时为演示成员 "0".."3"） ============
+
+    private fun sessionUserId(): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_USER_ID, null)
+
+    suspend fun myDormId(): String? =
+        sessionUserId()?.let { database.dormDao().findMyDorm(it)?.id }
+
+    // 确认流程的成员集合：真实宿舍成员优先，未入宿舍回落演示成员
+    suspend fun memberViews(): List<MemberView> {
+        val meId = sessionUserId()
+        val dorm = meId?.let { database.dormDao().findMyDorm(it) }
+        if (dorm != null) {
+            val members = database.dormDao().listMembers(dorm.id)
+            if (members.isNotEmpty()) {
+                return members.map {
+                    MemberView(it.userId, it.nickname, it.userId == meId, simulated = false)
+                }
+            }
+        }
+        return DemoMembers.map {
+            MemberView(it.id.toString(), it.name, it.id == 0, simulated = true)
+        }
+    }
+
     // 一名成员确认清醒。返回 true 表示全员确认（调用方负责停铃/取消提醒）。
     // 主界面、全屏响铃页、通知栏动作共用此路径
-    suspend fun confirmMember(id: Int): Boolean {
+    suspend fun confirmMember(userId: String): Boolean {
+        val members = memberViews()
+        val expected = members.map { it.id }.toSet()
         val current = getSettings()
         if (current.phase != AlarmPhase.RINGING.name) return false
 
-        val confirmed = parseIntCsv(current.confirmedIdsCsv)
-        if (id in confirmed) return false
+        val confirmed = parseStringCsv(current.confirmedIdsCsv)
+        if (userId in confirmed) return false
 
-        val updated = confirmed + id
-        val allConfirmed = updated.size == DemoMembers.size
+        val updated = confirmed + userId
+        val allConfirmed = expected.isNotEmpty() && expected.all { it in updated }
 
         updateSettings {
             it.copy(
-                confirmedIdsCsv = updated.sorted().joinToString(","),
+                confirmedIdsCsv = updated.joinToString(","),
                 phase = if (allConfirmed) AlarmPhase.RESOLVED.name else it.phase,
                 statusMessage = if (allConfirmed) {
-                    "四名成员全部确认，闹钟已解除！"
+                    "全员确认，闹钟已解除！"
                 } else {
-                    val name = DemoMembers.first { m -> m.id == id }.name
-                    "$name 已确认，还差 ${DemoMembers.size - updated.size} 人。"
+                    val name = members.firstOrNull { m -> m.id == userId }?.name ?: "成员"
+                    "$name 已确认，还差 ${(expected.size - updated.size).coerceAtLeast(0)} 人。"
+                }
+            )
+        }
+
+        // 联机模式：确认事件上报服务端（本地先行；上报失败静默，拉取时会合并回来）
+        if (Backend.isRemote) {
+            val dormId = myDormId()
+            if (dormId != null) {
+                runCatching {
+                    Backend.api.postConfirmation(dormId, current.round, todayString())
+                }
+            }
+        }
+        return allConfirmed
+    }
+
+    // 合并别端确认的 userId 集合（联机拉取）。返回 true 表示合并后全员确认
+    suspend fun mergeConfirmedUserIds(ids: Set<String>): Boolean {
+        if (ids.isEmpty()) return false
+        val members = memberViews()
+        val expected = members.map { it.id }.toSet()
+        val current = getSettings()
+        if (current.phase != AlarmPhase.RINGING.name) return false
+
+        val confirmed = parseStringCsv(current.confirmedIdsCsv)
+        val updated = confirmed + ids
+        if (updated == confirmed) return false
+
+        val allConfirmed = expected.isNotEmpty() && expected.all { it in updated }
+        updateSettings {
+            it.copy(
+                confirmedIdsCsv = updated.joinToString(","),
+                phase = if (allConfirmed) AlarmPhase.RESOLVED.name else it.phase,
+                statusMessage = if (allConfirmed) {
+                    "全员确认，闹钟已解除！"
+                } else {
+                    "已确认 ${updated.size} 人，还差 ${(expected.size - updated.size).coerceAtLeast(0)} 人。"
                 }
             )
         }

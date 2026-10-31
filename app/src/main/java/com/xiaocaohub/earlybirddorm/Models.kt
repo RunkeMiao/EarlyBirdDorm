@@ -5,6 +5,15 @@ data class DormMember(
     val name: String
 )
 
+// 确认流程的统一成员视图：真实宿舍成员（userId）或演示成员（"0".."3"）。
+// simulated=true 表示演示模式（未入宿舍），UI 显示「模拟确认」按钮
+data class MemberView(
+    val id: String,
+    val name: String,
+    val isMe: Boolean,
+    val simulated: Boolean
+)
+
 val DemoMembers = listOf(
     DormMember(0, "我"),
     DormMember(1, "蛋蛋"),
@@ -29,3 +38,16 @@ fun parseIntCsv(csv: String): Set<Int> =
     csv.split(",")
         .mapNotNull { it.toIntOrNull() }
         .toSet()
+
+// 已确认成员改存 userId（真实成员为 uuid；演示成员为 "0".."3"）。
+// 列沿用 confirmedIdsCsv，存的是字符串 id
+fun parseStringCsv(csv: String): Set<String> =
+    csv.split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+// 确认事件按"哪一天的响铃轮"归并（联机同步用）
+fun todayString(): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        .format(java.util.Date())

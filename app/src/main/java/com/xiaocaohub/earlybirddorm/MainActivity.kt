@@ -258,7 +258,37 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         Box(Modifier.fillMaxSize())
         return
     }
-    val confirmed = remember(settings.confirmedIdsCsv) { parseIntCsv(settings.confirmedIdsCsv) }
+    val confirmed = remember(settings.confirmedIdsCsv) { parseStringCsv(settings.confirmedIdsCsv) }
+
+    // 成员视图：真实宿舍成员优先，未入宿舍回落演示成员
+    val memberUserId = userRepository.currentUserId.orEmpty()
+    val myDorm by remember(memberUserId) {
+        if (memberUserId.isNotEmpty()) {
+            userRepository.myDormFlow(memberUserId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(null)
+        }
+    }.collectAsState(initial = null)
+    val dormMembers by remember(myDorm?.id) {
+        val dormId = myDorm?.id
+        if (dormId != null) {
+            userRepository.membersFlow(dormId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+    val memberViews = remember(myDorm, dormMembers, memberUserId) {
+        val dorm = myDorm
+        if (dorm != null && dormMembers.isNotEmpty()) {
+            dormMembers.map {
+                MemberView(it.userId, it.nickname, it.userId == memberUserId, simulated = false)
+            }
+        } else {
+            DemoMembers.map {
+                MemberView(it.id.toString(), it.name, it.id == 0, simulated = true)
+            }
+        }
+    }
     val phase = remember(settings.phase) {
         runCatching { AlarmPhase.valueOf(settings.phase) }.getOrDefault(AlarmPhase.IDLE)
     }
@@ -267,10 +297,12 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         { page -> scope.launch { pagerState.animateScrollToPage(page.ordinal, animationSpec = pageTransitionSpec) } }
     }
     val onStart = remember(viewModel, context) { { viewModel.startSimulation(context) } }
-    val onConfirmSelf = remember(viewModel, context) { { viewModel.confirmMember(0, context) } }
     val onReset = remember(viewModel, context) { { viewModel.resetSimulation(context) } }
     val onOpenAlarm = remember(navigateTo) { { navigateTo(AppPage.ALARM) } }
-    val onSimulateConfirm = remember(viewModel, context) { { id: Int -> viewModel.confirmMember(id, context) } }
+    // 确认身份 = userId（真实宿舍成员 uuid / 演示成员 "0".."3"）
+    val onConfirmMember = remember(viewModel, context) {
+        { id: String -> viewModel.confirmMember(id, context) }
+    }
     val onAlarmAdd = remember(viewModel, context) {
         { time: String, days: Set<Int>, label: String, enabled: Boolean ->
             viewModel.addAlarm(time, days, label, enabled, context)
@@ -332,7 +364,7 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(phase, confirmed.size) {
-        if (phase == AlarmPhase.RINGING && confirmed.size < DemoMembers.size &&
+        if (phase == AlarmPhase.RINGING && confirmed.size < memberViews.size &&
             !RingingService.isPlaying && !RingingService.isPausedByUser
         ) {
             runCatching {
@@ -358,9 +390,9 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         ) { pageIndex ->
             when (AppPage.entries[pageIndex]) {
                 AppPage.HOME -> HomePage(
-                    Modifier.padding(pad), displayAlarmTime, displayAlarmEnabled, DemoMembers,
+                    Modifier.padding(pad), displayAlarmTime, displayAlarmEnabled, memberViews,
                     confirmed, phase, settings.round, settings.statusMessage,
-                    onStart, onConfirmSelf, onSimulateConfirm, onReset, onAlarmTest, onOpenAlarm
+                    onStart, onConfirmMember, onReset, onAlarmTest, onOpenAlarm
                 )
                 AppPage.ALARM -> AlarmPage(
                     Modifier.padding(pad), alarms,
@@ -468,12 +500,15 @@ private fun AppBottomBar(pagerState: PagerState, navigateTo: (AppPage) -> Unit) 
 
 @Composable
 private fun HomePage(
-    modifier: Modifier, alarmTime: String, alarmEnabled: Boolean, members: List<DormMember>,
-    confirmedIds: Set<Int>, phase: AlarmPhase, round: Int, statusMessage: String, onStart: () -> Unit,
-    onConfirmSelf: () -> Unit, onSimulateConfirm: (Int) -> Unit, onReset: () -> Unit,
+    modifier: Modifier, alarmTime: String, alarmEnabled: Boolean, members: List<MemberView>,
+    confirmedIds: Set<String>, phase: AlarmPhase, round: Int, statusMessage: String, onStart: () -> Unit,
+    onConfirmMember: (String) -> Unit, onReset: () -> Unit,
     onAlarmTest: () -> Unit, onOpenAlarm: () -> Unit
 ) {
-    val progress = confirmedIds.size.toFloat() / members.size
+    val selfId = members.firstOrNull { it.isMe }?.id
+    // 只统计当前成员集合内的确认（演示残留/成员变更不会把进度算成 >100%）
+    val matched = confirmedIds.count { id -> members.any { it.id == id } }
+    val progress = if (members.isEmpty()) 0f else (matched.toFloat() / members.size).coerceIn(0f, 1f)
     val hour = alarmTime.substringBefore(":").toIntOrNull() ?: 7
     val amPm = if (hour < 12) "AM" else "PM"
     LazyColumn(
@@ -525,7 +560,7 @@ private fun HomePage(
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("全员起床进度", color = Color.White.copy(.78f), fontSize = 13.sp)
-                    Text("${confirmedIds.size} / ${members.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$matched / ${members.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = Color(0xFFFFA47D), trackColor = Color.White.copy(.17f))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -540,7 +575,8 @@ private fun HomePage(
                         Text(when (phase) { AlarmPhase.IDLE -> "开始叫醒测试"; AlarmPhase.RINGING -> "响铃进行中"; AlarmPhase.RESOLVED -> "再来一轮" }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
-                        onClick = onConfirmSelf, enabled = phase == AlarmPhase.RINGING && 0 !in confirmedIds,
+                        onClick = { selfId?.let(onConfirmMember) },
+                        enabled = phase == AlarmPhase.RINGING && selfId != null && selfId !in confirmedIds,
                         modifier = Modifier.size(51.dp), shape = ButtonShape, contentPadding = PaddingValues(0.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(.24f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
@@ -554,7 +590,7 @@ private fun HomePage(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("今天的室友", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("${confirmedIds.size} 人已确认 · ${members.size - confirmedIds.size} 人待起床", color = Muted, fontSize = 12.sp)
+                    Text("$matched 人已确认 · ${members.size - matched} 人待起床", color = Muted, fontSize = 12.sp)
                 }
                 Text("${(progress * 100).toInt()}%", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
@@ -564,7 +600,7 @@ private fun HomePage(
                 member = member,
                 isConfirmed = member.id in confirmedIds,
                 phase = phase,
-                onSimulateConfirm = onSimulateConfirm
+                onConfirmMember = onConfirmMember
             )
         }
         item(contentType = "demo") {
@@ -591,28 +627,37 @@ private fun HomePage(
 
 @Composable
 private fun MemberRow(
-    member: DormMember,
+    member: MemberView,
     isConfirmed: Boolean,
     phase: AlarmPhase,
-    onSimulateConfirm: (Int) -> Unit
+    onConfirmMember: (String) -> Unit
 ) {
     Row(
         Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(44.dp).background(AvatarTints[member.id % AvatarTints.size], CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(44.dp).background(AvatarTints[(member.id.hashCode() and 0x7fffffff) % AvatarTints.size], CircleShape), contentAlignment = Alignment.Center) {
             Text(member.name.take(1), color = Forest, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(if (member.id == 0) "我" else member.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(
+                if (member.isMe && member.name != "我") "${member.name}（我）" else member.name,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
             Text(
                 if (isConfirmed) "今天状态很棒" else if (phase == AlarmPhase.RINGING) "等待起床确认" else "准备迎接新一天",
                 color = Muted, fontSize = 11.sp
             )
         }
-        if (member.id != 0 && phase == AlarmPhase.RINGING && !isConfirmed) {
-            TextButton(onClick = { onSimulateConfirm(member.id) }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("模拟确认", color = Accent, fontSize = 12.sp)
+        if (!member.isMe && phase == AlarmPhase.RINGING && !isConfirmed) {
+            // 真实成员在各自手机确认（联机同步）；代确认用于单机测试
+            TextButton(onClick = { onConfirmMember(member.id) }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Text(
+                    if (member.simulated) "模拟确认" else "代确认",
+                    color = Accent,
+                    fontSize = 12.sp
+                )
             }
         } else {
             LabelPill(if (isConfirmed) "已起床" else "未确认", isConfirmed)

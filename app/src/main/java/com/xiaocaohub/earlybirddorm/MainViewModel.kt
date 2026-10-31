@@ -144,10 +144,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ============ 连坐演示（单机） ============
 
-    fun confirmMember(id: Int, context: Context) {
+    // 联机确认同步：响铃期间周期拉取别端确认并合并；
+    // 若别端先凑齐全员则本机也要停铃
+    init {
+        viewModelScope.launch {
+            var syncJob: kotlinx.coroutines.Job? = null
+            settings.collect { s ->
+                if (s.phase == AlarmPhase.RINGING.name && Backend.isRemote) {
+                    if (syncJob == null) {
+                        syncJob = viewModelScope.launch {
+                            while (true) {
+                                kotlinx.coroutines.delay(6000)
+                                val dormId = repository.myDormId() ?: continue
+                                when (val r =
+                                    Backend.api.fetchConfirmedUserIds(dormId, todayString())) {
+                                    is ApiResult.Ok -> {
+                                        if (repository.mergeConfirmedUserIds(r.data)) {
+                                            AlarmScheduler.cancelReminder(getApplication())
+                                            runCatching {
+                                                getApplication<android.app.Application>().startService(
+                                                    Intent(
+                                                        getApplication(),
+                                                        RingingService::class.java
+                                                    ).apply {
+                                                        action = RingingService.ACTION_STOP_CONFIRMED
+                                                    }
+                                                )
+                                            }
+                                            break
+                                        }
+                                    }
+                                    is ApiResult.Err -> Unit
+                                }
+                            }
+                        }
+                    }
+                } else if (s.phase != AlarmPhase.RINGING.name) {
+                    syncJob?.cancel()
+                    syncJob = null
+                }
+            }
+        }
+    }
+
+    fun confirmMember(userId: String, context: Context) {
         viewModelScope.launch {
             // 确认读改写收敛在 Repository（全屏响铃页/通知栏共用同一路径）
-            val allConfirmed = repository.confirmMember(id)
+            val allConfirmed = repository.confirmMember(userId)
             if (allConfirmed) {
                 AlarmScheduler.cancelReminder(context)
                 context.startService(

@@ -38,7 +38,8 @@ class RingingService : Service() {
         const val ACTION_STOP_CONFIRMED =
             "com.xiaocaohub.earlybirddorm.STOP_CONFIRMED"
 
-        // 一名成员确认清醒（全屏响铃页/通知栏「我已清醒」共用），全员确认时停铃
+        // 一名成员确认清醒（全屏响铃页/通知栏「我已清醒」共用），全员确认时停铃。
+        // memberId 为 null 表示确认本人（按成员视图解析）
         const val ACTION_CONFIRM =
             "com.xiaocaohub.earlybirddorm.CONFIRM_MEMBER"
         const val EXTRA_MEMBER_ID = "member_id"
@@ -75,11 +76,11 @@ class RingingService : Service() {
             context.startService(intent)
         }
 
-        // 确认一名成员清醒（0=本机成员），全员确认时服务自行停铃
-        fun confirmMember(context: Context, memberId: Int) {
+        // 确认一名成员清醒；memberId 为 null 时确认本人
+        fun confirmMember(context: Context, memberId: String? = null) {
             val intent = Intent(context, RingingService::class.java).apply {
                 action = ACTION_CONFIRM
-                putExtra(EXTRA_MEMBER_ID, memberId)
+                memberId?.let { putExtra(EXTRA_MEMBER_ID, it) }
             }
             context.startService(intent)
         }
@@ -120,11 +121,15 @@ class RingingService : Service() {
             }
 
             ACTION_CONFIRM -> {
-                // 成员确认清醒：确认读改写在 IO，全员确认才停铃
-                val memberId = intent.getIntExtra(EXTRA_MEMBER_ID, 0)
+                // 成员确认清醒：确认读改写在 IO，全员确认才停铃。
+                // 未带 EXTRA_MEMBER_ID 时确认本人（按成员视图解析真实/演示身份）
+                val memberId = intent.getStringExtra(EXTRA_MEMBER_ID)
                 CoroutineScope(Dispatchers.IO).launch {
-                    val allConfirmed = AppRepository.getInstance(this@RingingService)
-                        .confirmMember(memberId)
+                    val repository = AppRepository.getInstance(this@RingingService)
+                    val userId = memberId
+                        ?: repository.memberViews().firstOrNull { it.isMe }?.id
+                        ?: return@launch
+                    val allConfirmed = repository.confirmMember(userId)
                     if (allConfirmed) {
                         AlarmScheduler.cancelReminder(this@RingingService)
                         withContext(Dispatchers.Main) { stopRinging() }
@@ -287,8 +292,8 @@ class RingingService : Service() {
             this,
             RingingService::class.java
         ).apply {
+            // 不带成员 id：ACTION_CONFIRM 解析为本人
             action = ACTION_CONFIRM
-            putExtra(EXTRA_MEMBER_ID, 0)
         }
 
         val confirmPendingIntent = PendingIntent.getService(
