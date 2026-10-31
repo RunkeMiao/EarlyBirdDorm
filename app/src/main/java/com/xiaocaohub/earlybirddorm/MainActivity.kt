@@ -877,7 +877,7 @@ private fun AlarmEditor(
                 DormActionButton(
                     text = "保存闹钟",
                     enabled = days.isNotEmpty(),
-                    dark = true
+                    dark = false
                 ) {
                     onSave("%02d:%02d".format(hour, minute), days, label.trim(), enabled)
                 }
@@ -1236,7 +1236,10 @@ private fun DormActionButton(text: String, enabled: Boolean = true, dark: Boolea
             .clip(RoundedCornerShape(14.dp))
             .background(
                 when {
-                    !enabled -> Color.White.copy(.14f)
+                    // 禁用态要按卡片底色区分：深色卡用白色半透明，浅色卡用灰色，
+                    // 否则浅色卡上按钮整块隐形（真机反馈：空输入框下方一片空）
+                    !enabled && dark -> Color.White.copy(.14f)
+                    !enabled -> Muted.copy(alpha = 0.18f)
                     dark -> Color(0xFFFFB28D)
                     else -> Forest
                 }
@@ -1247,7 +1250,8 @@ private fun DormActionButton(text: String, enabled: Boolean = true, dark: Boolea
         Text(
             text = text,
             color = when {
-                !enabled -> Color.White.copy(.5f)
+                !enabled && dark -> Color.White.copy(.5f)
+                !enabled -> Muted
                 dark -> Color(0xFF17231F)
                 else -> Color.White
             },
