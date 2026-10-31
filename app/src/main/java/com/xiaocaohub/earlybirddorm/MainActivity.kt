@@ -1190,6 +1190,78 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
                 Text(msg, color = Liquid.AccentDeep, fontSize = 13.sp)
             }
         }
+
+        // 联机（后端测试）：开关 + 服务器地址，供局域网联调；
+        // 迁移 VPS 后把地址换成线上即可，其余零改动
+        item(contentType = "syncCard") {
+            var syncEnabled by remember { mutableStateOf(Backend.isRemote) }
+            var serverUrl by remember { mutableStateOf(Backend.serverUrl) }
+            var syncStatus by remember { mutableStateOf<String?>(null) }
+            Column(
+                Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("联机（后端测试）", fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text("开启后账号与宿舍走服务器，舍友可跨设备加入", color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = syncEnabled,
+                        onCheckedChange = { enabled ->
+                            syncEnabled = enabled
+                            scope.launch {
+                                Backend.syncEnabled = enabled
+                                Backend.rebuild()
+                                syncStatus = if (enabled) {
+                                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        RemoteApi.ping(Backend.serverUrl)
+                                    }
+                                    if (ok) "已连接服务器，请退出重新登录以同步账号"
+                                    else "无法连接服务器，请检查地址与是否同一 WiFi"
+                                } else {
+                                    "已切回单机模式"
+                                }
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White)
+                    )
+                }
+                if (syncEnabled) {
+                    DormTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = "服务器地址",
+                        dark = false
+                    )
+                    DormActionButton(text = "保存地址并重连", dark = false) {
+                        scope.launch {
+                            Backend.serverUrl = serverUrl
+                            Backend.rebuild()
+                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                RemoteApi.ping(serverUrl)
+                            }
+                            syncStatus = if (ok) "连接成功" else "连接失败，请检查地址与是否同一 WiFi"
+                        }
+                    }
+                }
+                syncStatus?.let { status ->
+                    val good = status.contains("成功") || status.contains("已连接") || status.contains("已切回")
+                    Text(
+                        text = status,
+                        color = if (good) Liquid.Success else Liquid.AccentDeep,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = "开启后需退出并重新登录：账号与宿舍数据保存到服务器，" +
+                        "离线数据留在本机不删除。局域网测试要求手机与电脑同一 WiFi。",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+            }
+        }
     }
 }
 

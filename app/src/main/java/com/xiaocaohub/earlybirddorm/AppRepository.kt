@@ -13,8 +13,8 @@ class AppRepository private constructor(private val context: Context) {
     private val dao = database.settingsDao()
 
     init {
-        // 联机后端接入点初始化（当前为 LocalApi 本地实现）
-        Backend.init(database)
+        // 联机后端接入点初始化（按配置选择 RemoteApi / LocalApi）
+        Backend.init(context, database)
     }
     
     val settingsFlow: Flow<AppSettingsEntity> = dao.getSettingsFlow().map { 

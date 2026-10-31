@@ -3,6 +3,7 @@ package com.xiaocaohub.earlybirddorm
 
 import java.security.MessageDigest
 import java.util.UUID
+import androidx.core.content.edit
 
 // ============ 联机接口契约 ============
 //
@@ -33,16 +34,66 @@ interface Api {
 }
 
 // ============ 后端接入点 ============
+//
+// 联机配置存 SharedPreferences：开启后 Api 切换为 RemoteApi（HTTP 连服务端），
+// 关闭则回落 LocalApi 单机模式。局域网测试把 DEFAULT_SERVER_URL 换成
+// 运行 server/server.js 的电脑 IP；迁移 VPS 后改地址即可。
+
+const val DEFAULT_SERVER_URL = "http://192.168.183.168:8787"
+internal const val KEY_SYNC_ENABLED = "sync_enabled"
+internal const val KEY_SYNC_BASE_URL = "sync_base_url"
+internal const val KEY_SESSION_TOKEN = "session_token"
 
 object Backend {
+    private lateinit var appContext: android.content.Context
+    private lateinit var database: AppDatabase
+
     @Volatile
     lateinit var api: Api
         private set
 
-    fun init(db: AppDatabase) {
-        if (!::api.isInitialized) {
-            api = LocalApi(db)
+    fun init(context: android.content.Context, db: AppDatabase) {
+        if (!::appContext.isInitialized) {
+            appContext = context.applicationContext
+            database = db
         }
+        if (!::api.isInitialized) {
+            api = build()
+        }
+    }
+
+    // 联机开关 / 服务器地址变更后调用
+    fun rebuild() {
+        if (::appContext.isInitialized) {
+            api = build()
+        }
+    }
+
+    val isRemote: Boolean
+        get() = prefs().getBoolean(KEY_SYNC_ENABLED, false)
+
+    var syncEnabled: Boolean
+        get() = isRemote
+        set(value) {
+            prefs().edit { putBoolean(KEY_SYNC_ENABLED, value) }
+        }
+
+    var serverUrl: String
+        get() = prefs().getString(KEY_SYNC_BASE_URL, DEFAULT_SERVER_URL)
+            ?: DEFAULT_SERVER_URL
+        set(value) {
+            prefs().edit {
+                putString(KEY_SYNC_BASE_URL, value.trim())
+            }
+        }
+
+    private fun prefs() =
+        appContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
+    private fun build(): Api = if (isRemote) {
+        RemoteApi(appContext, serverUrl)
+    } else {
+        LocalApi(database)
     }
 }
 

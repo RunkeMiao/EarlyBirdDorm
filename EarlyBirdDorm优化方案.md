@@ -229,3 +229,15 @@ HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 
 - **过时 API 警告**：MainActivity 亮屏窗口标志（`FLAG_DISMISS_KEYGUARD`/`FLAG_SHOW_WHEN_LOCKED`/`FLAG_TURN_SCREEN_ON`）已过时但仍有效，`setShowWhenLocked`/`setTurnScreenOn`（API 27+）已在用，P2 清理冗余标志。
 - **空文件**：`PermissionCheckScreen.kt` 为 0 字节空文件（疑似未完成的并行编辑），不影响编译，已保留待确认。
 - **厂商自启动设置**：无公开 Intent，只能文字引导（权限页第 4 项已按此设计）。
+
+### 联机后端接入第一阶段（2026-10-31，局域网联调）
+
+| 项 | 内容 |
+|---|---|
+| 服务端 | `server/server.js`：零依赖 Node（纯标准库）+ data.json 持久化。注册/登录（Bearer Token）、创建宿舍/凭码加入/退出（房主接任/空宿舍解散）、闹钟与确认事件存取、SSE 事件流接口。运行：`node server/server.js`（0.0.0.0:8787）；迁 VPS 直接拷贝目录，上线前须加 TLS |
+| 客户端 | `RemoteApi` 实现 `Api` 接口（HttpURLConnection + org.json，零新依赖），成功结果回写本地表做缓存，UI 读 Room Flow 零改动；`Backend` 双模式切换（联机开关 + 服务器地址在宿舍页开发卡），`DEFAULT_SERVER_URL` 换成 VPS 地址即可迁移 |
+| 明文放行 | Manifest 开 `usesCleartextTraffic`（局域网 http 测试用，迁 HTTPS 后关）+ `INTERNET` 权限 |
+
+真机局域网验证（手机 ↔ 本机服务器）：连通探测 ✅ 注册两账号 ✅ 创建宿舍出邀请码 ✅ 凭码加入 2 成员 ✅（服务端 data.json 终审一致）。调试中修复三个坑：① 网络请求未切 IO 线程（NetworkOnMainThreadException 被误报为“无法连接”）；② 缺 INTERNET 权限；③ RemoteApi create/join 漏写 dorms 表导致宿舍卡不出现。
+
+**待办（联机闭环剩余）**：SSE 订阅接入（成员/确认实时推送）、闹钟配置跨端同步 UI、确认身份切 userId（真实成员各自手机确认）、VPS 部署 + TLS + 真实域名。

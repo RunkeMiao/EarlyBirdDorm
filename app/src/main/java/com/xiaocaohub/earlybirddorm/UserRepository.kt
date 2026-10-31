@@ -14,7 +14,7 @@ class UserRepository private constructor(context: Context) {
     private val db = AppDatabase.getInstance(context)
 
     init {
-        Backend.init(db)
+        Backend.init(context, db)
     }
 
     private val users = db.userDao()
@@ -49,7 +49,10 @@ class UserRepository private constructor(context: Context) {
         }
 
     fun logout() {
-        prefs.edit { remove(KEY_SESSION_USER_ID) }
+        prefs.edit {
+            remove(KEY_SESSION_USER_ID)
+            remove(KEY_SESSION_TOKEN)
+        }
     }
 
     fun myDormFlow(userId: String): Flow<DormEntity?> = dorms.myDormFlow(userId)
