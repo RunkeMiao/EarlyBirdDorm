@@ -62,8 +62,11 @@ object AlarmScheduler {
     const val ACTION_REMINDER_ALARM =
         "com.xiaocaohub.earlybirddorm.REMINDER_ALARM"
 
+    // 每日闹钟按闹钟 ID 独立注册：requestCode 基址 + id，到点广播携带 EXTRA_ALARM_ID
+    const val EXTRA_ALARM_ID = "alarm_id"
+    private const val ALARM_REQUEST_CODE_BASE = 8200
+
     private const val TEST_REQUEST_CODE = 8101
-    private const val DAILY_REQUEST_CODE = 8105
     private const val REMINDER_REQUEST_CODE = 8106
 
     fun canScheduleExact(context: Context): Boolean {
@@ -105,19 +108,17 @@ object AlarmScheduler {
         return result
     }
 
-    fun scheduleDailyAlarm(
-        context: Context,
-        time: String,
-        repeatDays: Set<Int>
-    ): Boolean {
-        cancelDailyAlarm(context)
+    // 注册单个闹钟：按闹钟 id 独立 requestCode，多闹钟互不干扰；
+    // 到点广播携带 EXTRA_ALARM_ID，接收器据此精确续订同一闹钟
+    fun scheduleAlarm(context: Context, alarm: AlarmEntity): Boolean {
+        cancelAlarm(context, alarm.id)
 
-        if (!canScheduleExact(context) || repeatDays.isEmpty()) {
-            Log.w(TAG, "每日闹钟未安排：精确闹钟权限不足或未选择重复日期")
+        if (!canScheduleExact(context) || parseIntCsv(alarm.repeatDaysCsv).isEmpty()) {
+            Log.w(TAG, "闹钟未安排：精确闹钟权限不足或未选择重复日期 id=${alarm.id}")
             return false
         }
 
-        val parts = time.split(":")
+        val parts = alarm.time.split(":")
         val hour = parts.getOrNull(0)
             ?.toIntOrNull()?.coerceIn(0, 23) ?: 7
         val minute = parts.getOrNull(1)
@@ -127,27 +128,58 @@ object AlarmScheduler {
             Calendar.getInstance(),
             hour,
             minute,
-            repeatDays
+            parseIntCsv(alarm.repeatDaysCsv)
         )
 
         if (triggerAt == null) {
-            Log.w(TAG, "没有找到符合条件的下一次每日闹钟时间")
+            Log.w(TAG, "没有找到符合条件的下一次闹钟时间 id=${alarm.id}")
             return false
         }
 
         val result = scheduleExact(
             context,
             triggerAt,
-            pendingIntent(
-                context,
-                ACTION_DAILY_ALARM,
-                DAILY_REQUEST_CODE
-            ),
-            "DAILY"
+            pendingIntentWithId(context, alarm.id),
+            "DAILY#${alarm.id}"
         )
 
-        Log.i(TAG, "每日闹钟安排结果：$result，触发时间=$triggerAt")
+        Log.i(TAG, "闹钟安排结果 id=${alarm.id} ${alarm.time}：$result，触发时间=$triggerAt")
         return result
+    }
+
+    fun cancelAlarm(context: Context, alarmId: Long) {
+        val manager =
+            context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        manager.cancel(pendingIntentWithId(context, alarmId))
+        Log.i(TAG, "已取消闹钟：DAILY#$alarmId")
+    }
+
+    // 批量对齐：启用的注册、停用的取消，幂等可重复调用
+    fun scheduleAll(context: Context, alarms: List<AlarmEntity>) {
+        alarms.forEach { alarm ->
+            if (alarm.enabled) {
+                scheduleAlarm(context, alarm)
+            } else {
+                cancelAlarm(context, alarm.id)
+            }
+        }
+    }
+
+    private fun alarmRequestCode(alarmId: Long): Int =
+        (ALARM_REQUEST_CODE_BASE + (alarmId % 1000)).toInt()
+
+    private fun pendingIntentWithId(context: Context, alarmId: Long): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_DAILY_ALARM
+            putExtra(EXTRA_ALARM_ID, alarmId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            alarmRequestCode(alarmId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     fun scheduleReminder(
@@ -179,10 +211,6 @@ object AlarmScheduler {
 
     fun cancelTestAlarm(context: Context) {
         cancel(context, ACTION_TEST_ALARM, TEST_REQUEST_CODE)
-    }
-
-    fun cancelDailyAlarm(context: Context) {
-        cancel(context, ACTION_DAILY_ALARM, DAILY_REQUEST_CODE)
     }
 
     fun cancelReminder(context: Context) {

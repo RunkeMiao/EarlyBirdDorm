@@ -1,3 +1,4 @@
+
 package com.xiaocaohub.earlybirddorm
 
 import android.app.Application
@@ -33,6 +34,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = false
         )
 
+    // 多闹钟列表（按时间排序）
+    val alarms: StateFlow<List<AlarmEntity>> = repository.alarmsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     private fun reportScheduleFailure(context: Context, message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         viewModelScope.launch {
@@ -40,86 +49,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 供前台返回时补注册：必须直读数据库，不能读 StateFlow——
-    // 冷启动首帧时 StateFlow 仍是 initialValue（默认 07:00），
-    // 用它注册会把用户真实设置覆盖成默认值
-    fun rearmDailyAlarm(context: Context) {
-        viewModelScope.launch {
-            val current = repository.getSettings()
-            if (!current.alarmEnabled) return@launch
-
-            val scheduled = AlarmScheduler.scheduleDailyAlarm(
+    private fun scheduleOrFail(context: Context, alarm: AlarmEntity): Boolean {
+        val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
+        if (!scheduled) {
+            reportScheduleFailure(
                 context,
-                current.alarmTime,
-                parseIntCsv(current.repeatDaysCsv)
+                "闹钟「${alarm.time}」已保存，但注册失败：请授权「闹钟和提醒」并选择重复日期。"
             )
-            if (!scheduled) {
-                reportScheduleFailure(context, "闹钟补注册失败：请授权「闹钟和提醒」权限。")
+        }
+        return scheduled
+    }
+
+    // 供前台返回时补注册：直读数据库注册全部启用闹钟。
+    // 不能读界面 StateFlow——冷启动首帧它仍是 initialValue（默认值），
+    // 用它注册会把用户真实设置覆盖成默认值
+    fun rearmAllAlarms(context: Context) {
+        viewModelScope.launch {
+            repository.listEnabledAlarms().forEach { alarm ->
+                scheduleOrFail(context, alarm)
             }
         }
     }
 
-    fun updateAlarmTime(time: String, context: Context) {
-        viewModelScope.launch {
-            // 时间变化必须重新注册，否则系统里仍按旧时间响
-            val updated = repository.updateSettings {
-                it.copy(alarmTime = time)
-            }
+    // ============ 闹钟 CRUD ============
 
-            if (updated.alarmEnabled) {
-                val scheduled = AlarmScheduler.scheduleDailyAlarm(
-                    context,
-                    updated.alarmTime,
-                    parseIntCsv(updated.repeatDaysCsv)
+    fun addAlarm(
+        time: String,
+        days: Set<Int>,
+        label: String,
+        enabled: Boolean,
+        context: Context
+    ) {
+        viewModelScope.launch {
+            val id = repository.insertAlarm(
+                AlarmEntity(
+                    time = time,
+                    repeatDaysCsv = days.sorted().joinToString(","),
+                    enabled = enabled,
+                    label = label,
+                    isGroupAlarm = true,
+                    createdAt = System.currentTimeMillis()
                 )
-                if (!scheduled) {
-                    reportScheduleFailure(context, "闹钟时间已保存，但注册失败：请检查精确闹钟权限或重复日期。")
-                }
+            )
+            if (enabled) {
+                repository.findAlarm(id)?.let { scheduleOrFail(context, it) }
             }
         }
     }
 
-    fun updateAlarmEnabled(enabled: Boolean, context: Context) {
+    fun updateAlarm(
+        id: Long,
+        time: String,
+        days: Set<Int>,
+        label: String,
+        enabled: Boolean,
+        context: Context
+    ) {
         viewModelScope.launch {
-            // 用保存后的最新实体注册，不能读界面 StateFlow，
-            // 它在写入返回后可能尚未刷新
-            val updated = repository.updateSettings {
-                it.copy(alarmEnabled = enabled)
-            }
-
-            if (updated.alarmEnabled) {
-                val scheduled = AlarmScheduler.scheduleDailyAlarm(
-                    context,
-                    updated.alarmTime,
-                    parseIntCsv(updated.repeatDaysCsv)
-                )
-                if (!scheduled) {
-                    reportScheduleFailure(context, "开关已打开，但闹钟注册失败：请授权「闹钟和提醒」并选择重复日期。")
-                }
+            repository.updateAlarm(
+                id = id,
+                time = time,
+                repeatDaysCsv = days.sorted().joinToString(","),
+                label = label,
+                enabled = enabled,
+                isGroupAlarm = true
+            )
+            val alarm = repository.findAlarm(id) ?: return@launch
+            if (alarm.enabled) {
+                scheduleOrFail(context, alarm)
             } else {
-                AlarmScheduler.cancelDailyAlarm(context)
+                AlarmScheduler.cancelAlarm(context, id)
             }
         }
     }
 
-    fun updateRepeatDays(days: Set<Int>, context: Context) {
+    fun toggleAlarm(id: Long, enabled: Boolean, context: Context) {
         viewModelScope.launch {
-            val updated = repository.updateSettings {
-                it.copy(repeatDaysCsv = days.sorted().joinToString(","))
-            }
-
-            if (updated.alarmEnabled && days.isNotEmpty()) {
-                val scheduled = AlarmScheduler.scheduleDailyAlarm(
-                    context,
-                    updated.alarmTime,
-                    parseIntCsv(updated.repeatDaysCsv)
-                )
-                if (!scheduled) {
-                    reportScheduleFailure(context, "重复日期已保存，但注册失败：请检查精确闹钟权限。")
-                }
+            repository.setAlarmEnabled(id, enabled)
+            if (enabled) {
+                val alarm = repository.findAlarm(id) ?: return@launch
+                scheduleOrFail(context, alarm)
+            } else {
+                AlarmScheduler.cancelAlarm(context, id)
             }
         }
     }
+
+    fun deleteAlarm(id: Long, context: Context) {
+        viewModelScope.launch {
+            repository.deleteAlarm(id)
+            AlarmScheduler.cancelAlarm(context, id)
+        }
+    }
+
+    // ============ 连坐演示（单机） ============
 
     fun confirmMember(id: Int, context: Context) {
         viewModelScope.launch {

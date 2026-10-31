@@ -32,7 +32,11 @@ class AlarmReceiver : BroadcastReceiver() {
             }
 
             AlarmScheduler.ACTION_DAILY_ALARM -> {
-                handleDailyAlarm(context, action)
+                handleDailyAlarm(
+                    context,
+                    action,
+                    intent.getLongExtra(AlarmScheduler.EXTRA_ALARM_ID, -1)
+                )
             }
 
             AlarmScheduler.ACTION_REMINDER_ALARM -> {
@@ -45,32 +49,27 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    // 每日闹钟：先响铃，再重置连坐状态，并立刻续订下一次，
-    // 这样即使 App 一直不打开，每天也都会按时响
-    private fun handleDailyAlarm(context: Context, alarmAction: String?) {
+    // 每日闹钟：先响铃，再重置连坐状态，并立即续订它自己（多闹钟互不干扰），
+    // 这样即使 App 一直不打开，每个闹钟也都会按时响
+    private fun handleDailyAlarm(context: Context, alarmAction: String?, alarmId: Long) {
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val repository = AppRepository.getInstance(context)
-                val saved = repository.getSettings()
-
-                if (!saved.alarmEnabled) {
-                    Log.w(TAG, "每日闹钟触发，但开关已关闭，防御性忽略")
-                    return@launch
-                }
 
                 startRingingService(context, alarmAction)
 
                 // 新的一天：清空昨日确认记录，轮次从 1 重新计数
                 repository.updatePhaseToRinging()
 
-                val scheduled = AlarmScheduler.scheduleDailyAlarm(
-                    context,
-                    saved.alarmTime,
-                    parseIntCsv(saved.repeatDaysCsv)
-                )
-                Log.i(TAG, "每日闹钟已续订下一次：$scheduled")
+                val alarm = repository.findAlarm(alarmId)
+                if (alarm != null && alarm.enabled) {
+                    val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
+                    Log.i(TAG, "闹钟已续订下一次 id=$alarmId：$scheduled")
+                } else {
+                    Log.w(TAG, "到点闹钟已删除或停用，只响铃不续订 id=$alarmId")
+                }
             } finally {
                 pendingResult.finish()
             }

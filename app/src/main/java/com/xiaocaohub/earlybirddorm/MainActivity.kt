@@ -70,6 +70,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.core.content.edit
 import kotlinx.coroutines.launch
+import com.xiaocaohub.earlybirddorm.ui.glass.Liquid
 
 // 主题色只在深浅色切换时换一次，避免每个 @Composable get() 都订阅 isSystemInDarkTheme
 @Immutable
@@ -231,6 +232,14 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         if (!gate || settingsLoaded) onInitialized()
     }
 
+    // 登录门：账号是宿舍身份与确认归属的基础，未登录先登录/注册
+    val userRepository = remember { UserRepository.getInstance(context) }
+    var loggedIn by remember { mutableStateOf(userRepository.currentUserId != null) }
+    if (!loggedIn) {
+        LoginScreen(onLoggedIn = { loggedIn = true })
+        return
+    }
+
     if (!gate) {
         PermissionPromptScreen(onAllPermissionsGranted = {
             prefs.edit { putBoolean(KEY_PERMISSION_SETUP_COMPLETED, true) }; permissionsGranted = true
@@ -240,6 +249,10 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
     val pagerState = rememberPagerState(pageCount = { AppPage.entries.size })
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.collectAsState()
+    val alarms by viewModel.alarms.collectAsState()
+    val displayAlarmTime = alarms.firstOrNull { it.enabled }?.time
+        ?: alarms.firstOrNull()?.time ?: "--:--"
+    val displayAlarmEnabled = alarms.any { it.enabled }
     if (!settingsLoaded) {
         // 兜底分支：正常情况下遮罩揭幕时 Room 已就绪，用户看不到这里
         Box(Modifier.fillMaxSize())
@@ -258,10 +271,19 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
     val onReset = remember(viewModel, context) { { viewModel.resetSimulation(context) } }
     val onOpenAlarm = remember(navigateTo) { { navigateTo(AppPage.ALARM) } }
     val onSimulateConfirm = remember(viewModel, context) { { id: Int -> viewModel.confirmMember(id, context) } }
-    val onAlarmTimeChange = remember(viewModel, context) { { time: String -> viewModel.updateAlarmTime(time, context) } }
-    val onAlarmEnabledChange = remember(viewModel, context) {
-        { enabled: Boolean ->
-            viewModel.updateAlarmEnabled(enabled, context)
+    val onAlarmAdd = remember(viewModel, context) {
+        { time: String, days: Set<Int>, label: String, enabled: Boolean ->
+            viewModel.addAlarm(time, days, label, enabled, context)
+        }
+    }
+    val onAlarmUpdate = remember(viewModel, context) {
+        { id: Long, time: String, days: Set<Int>, label: String, enabled: Boolean ->
+            viewModel.updateAlarm(id, time, days, label, enabled, context)
+        }
+    }
+    val onAlarmToggle = remember(viewModel, context) {
+        { id: Long, enabled: Boolean ->
+            viewModel.toggleAlarm(id, enabled, context)
             if (enabled && !AlarmScheduler.canScheduleExact(context)) {
                 AlarmScheduler.openExactAlarmSettings(context)
                 android.widget.Toast.makeText(
@@ -272,7 +294,9 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
             }
         }
     }
-    val onRepeatChange = remember(viewModel, context) { { days: Set<Int> -> viewModel.updateRepeatDays(days, context) } }
+    val onAlarmDelete = remember(viewModel, context) {
+        { id: Long -> viewModel.deleteAlarm(id, context) }
+    }
     val onAlarmTest = remember(context) {
         { context.startActivity(Intent(context, AlarmTestActivity::class.java)) }
     }
@@ -298,10 +322,10 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
                     permissionsGranted = false
                     return@LifecycleEventObserver
                 }
-                // 回前台补注册一次闹钟（授权后返回、被系统清理等场景）。
+                // 回前台补注册全部启用闹钟（授权后返回、被系统清理等场景）。
                 // 注意必须由数据库直读后注册：冷启动首帧 StateFlow 还是
                 // initialValue（默认值），用它注册会覆盖用户真实设置
-                viewModel.rearmDailyAlarm(context)
+                viewModel.rearmAllAlarms(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -334,21 +358,27 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         ) { pageIndex ->
             when (AppPage.entries[pageIndex]) {
                 AppPage.HOME -> HomePage(
-                    Modifier.padding(pad), settings.alarmTime, settings.alarmEnabled, DemoMembers,
+                    Modifier.padding(pad), displayAlarmTime, displayAlarmEnabled, DemoMembers,
                     confirmed, phase, settings.round, settings.statusMessage,
                     onStart, onConfirmSelf, onSimulateConfirm, onReset, onAlarmTest, onOpenAlarm
                 )
                 AppPage.ALARM -> AlarmPage(
-                    Modifier.padding(pad), settings.alarmTime, settings.alarmEnabled,
-                    remember(settings.repeatDaysCsv) { parseIntCsv(settings.repeatDaysCsv) },
+                    Modifier.padding(pad), alarms,
                     exactAlarmGranted = exactAlarmGranted,
                     notificationGranted = notificationGranted,
                     onOpenExactAlarmSettings = { AlarmScheduler.openExactAlarmSettings(context) },
-                    onTimeChange = onAlarmTimeChange,
-                    onEnabledChange = onAlarmEnabledChange,
-                    onRepeatChange = onRepeatChange
+                    onAdd = onAlarmAdd,
+                    onUpdate = onAlarmUpdate,
+                    onToggle = onAlarmToggle,
+                    onDelete = onAlarmDelete
                 )
-                AppPage.DORM -> DormPage(Modifier.padding(pad), DemoMembers)
+                AppPage.DORM -> DormPage(
+                    Modifier.padding(pad),
+                    onLoggedOut = {
+                        userRepository.logout()
+                        loggedIn = false
+                    }
+                )
             }
         }
     }
@@ -592,13 +622,43 @@ private fun MemberRow(
 
 @Composable
 private fun AlarmPage(
-    modifier: Modifier, alarmTime: String, alarmEnabled: Boolean, repeatDays: Set<Int>,
-    exactAlarmGranted: Boolean, notificationGranted: Boolean, onOpenExactAlarmSettings: () -> Unit,
-    onTimeChange: (String) -> Unit, onEnabledChange: (Boolean) -> Unit, onRepeatChange: (Set<Int>) -> Unit
+    modifier: Modifier,
+    alarms: List<AlarmEntity>,
+    exactAlarmGranted: Boolean,
+    notificationGranted: Boolean,
+    onOpenExactAlarmSettings: () -> Unit,
+    onAdd: (String, Set<Int>, String, Boolean) -> Unit,
+    onUpdate: (Long, String, Set<Int>, String, Boolean) -> Unit,
+    onToggle: (Long, Boolean) -> Unit,
+    onDelete: (Long) -> Unit
 ) {
-    var hour by remember(alarmTime) { mutableIntStateOf(alarmTime.substringBefore(":").toIntOrNull() ?: 7) }
-    var minute by remember(alarmTime) { mutableIntStateOf(alarmTime.substringAfter(":").toIntOrNull() ?: 0) }
-    val labels = listOf("一", "二", "三", "四", "五", "六", "日")
+    // null=列表视图；非 null=编辑器（alarm 为 null 时表示新建）
+    var editing by remember { mutableStateOf<AlarmEntity?>(null) }
+    var creating by remember { mutableStateOf(false) }
+
+    if (creating || editing != null) {
+        AlarmEditor(
+            alarm = editing,
+            onCancel = { creating = false; editing = null },
+            onSave = { time, days, label, enabled ->
+                val target = editing
+                if (target == null) {
+                    onAdd(time, days, label, enabled)
+                } else {
+                    onUpdate(target.id, time, days, label, enabled)
+                }
+                creating = false
+                editing = null
+            },
+            onDelete = { id ->
+                onDelete(id)
+                creating = false
+                editing = null
+            }
+        )
+        return
+    }
+
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
@@ -624,6 +684,111 @@ private fun AlarmPage(
                 }
             }
         }
+        items(alarms, key = { it.id }, contentType = { "alarm" }) { alarm ->
+            AlarmRow(
+                alarm = alarm,
+                onToggle = { onToggle(alarm.id, it) },
+                onClick = { editing = alarm }
+            )
+        }
+        item(contentType = "addAlarm") {
+            Row(
+                Modifier.fillMaxWidth().background(CardSurface, RowCardShape)
+                    .clickable { creating = true }.padding(17.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(Modifier.size(28.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("+", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("添加闹钟", fontWeight = FontWeight.SemiBold, color = Accent)
+            }
+        }
+        item(contentType = "footer") {
+            Text(
+                "每个闹钟独立注册、到点全员确认解除（连坐）。Android 12 及以上需要允许「闹钟和提醒」权限。",
+                color = Muted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlarmRow(alarm: AlarmEntity, onToggle: (Boolean) -> Unit, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(CardSurface, RowCardShape).clickable(onClick = onClick).padding(17.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(alarm.time, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text(
+                    if ((alarm.time.substringBefore(":").toIntOrNull() ?: 0) < 12) "AM" else "PM",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 5.dp)
+                )
+            }
+            Text(
+                listOfNotNull(
+                    alarm.label.ifBlank { null },
+                    repeatSummary(parseIntCsv(alarm.repeatDaysCsv))
+                ).joinToString(" · "),
+                color = Muted,
+                fontSize = 12.sp
+            )
+        }
+        Switch(
+            checked = alarm.enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White)
+        )
+    }
+}
+
+private fun repeatSummary(days: Set<Int>): String {
+    if (days.isEmpty()) return "未选重复日"
+    if (days == setOf(1, 2, 3, 4, 5)) return "工作日"
+    if (days.size == 7) return "每天"
+    val names = listOf("一", "二", "三", "四", "五", "六", "日")
+    return days.sorted().joinToString("、") { "周${names[it - 1]}" }
+}
+
+@Composable
+private fun AlarmEditor(
+    alarm: AlarmEntity?,
+    onCancel: () -> Unit,
+    onSave: (String, Set<Int>, String, Boolean) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    var hour by remember(alarm?.id) {
+        mutableIntStateOf(alarm?.time?.substringBefore(":")?.toIntOrNull() ?: 7)
+    }
+    var minute by remember(alarm?.id) {
+        mutableIntStateOf(alarm?.time?.substringAfter(":")?.toIntOrNull() ?: 0)
+    }
+    var label by remember(alarm?.id) { mutableStateOf(alarm?.label ?: "") }
+    var days by remember(alarm?.id) {
+        mutableStateOf(
+            if (alarm != null) parseIntCsv(alarm.repeatDaysCsv) else setOf(1, 2, 3, 4, 5)
+        )
+    }
+    var enabled by remember(alarm?.id) { mutableStateOf(alarm?.enabled ?: true) }
+    val labels = listOf("一", "二", "三", "四", "五", "六", "日")
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        item(contentType = "heading") {
+            PageHeading(
+                if (alarm == null) "添加闹钟" else "编辑闹钟",
+                if (alarm == null) "为宿舍安排一个新的起床时间" else "调整这个闹钟的时间与重复日"
+            )
+        }
         item(contentType = "timeWheelCard") {
             Column(
                 Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
@@ -632,13 +797,9 @@ private fun AlarmPage(
             ) {
                 Text("滚动选择起床时间", color = Color.White.copy(.68f), fontSize = 13.sp)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    TimeWheel(selected = hour, range = 24, modifier = Modifier.weight(1f)) {
-                        hour = it; onTimeChange("%02d:%02d".format(it, minute))
-                    }
+                    TimeWheel(selected = hour, range = 24, modifier = Modifier.weight(1f)) { hour = it }
                     Text(":", color = Color(0xFFFFB28D), fontSize = 42.sp, fontWeight = FontWeight.Light, modifier = Modifier.padding(bottom = 2.dp))
-                    TimeWheel(selected = minute, range = 60, modifier = Modifier.weight(1f)) {
-                        minute = it; onTimeChange("%02d:%02d".format(hour, it))
-                    }
+                    TimeWheel(selected = minute, range = 60, modifier = Modifier.weight(1f)) { minute = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(42.dp)) {
                     Text("小时", color = Color.White.copy(.52f), fontSize = 11.sp)
@@ -646,41 +807,87 @@ private fun AlarmPage(
                 }
             }
         }
+        item(contentType = "daysRow") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("重复日期", fontWeight = FontWeight.SemiBold, color = Ink)
+                Row(
+                    Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    labels.forEachIndexed { i, labelName ->
+                        val day = i + 1; val selected = day in days
+                        Column(
+                            Modifier.weight(1f).background(if (selected) Accent else Paper, DayCellShape)
+                                .clickable { days = if (selected) days - day else days + day }
+                                .padding(vertical = 11.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text("周$labelName", color = if (selected) Color.White else Muted, fontSize = 11.sp)
+                            Box(Modifier.size(5.dp).background(if (selected) Color.White else Color.Transparent, CircleShape))
+                        }
+                    }
+                }
+            }
+        }
+        item(contentType = "labelField") {
+            OutlinedTextField(
+                value = label,
+                onValueChange = { label = it },
+                label = { Text("备注（可选），如「早八课」") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Accent,
+                    unfocusedBorderColor = Muted.copy(alpha = 0.4f),
+                    focusedLabelColor = Accent,
+                    unfocusedLabelColor = Muted,
+                    focusedTextColor = Ink,
+                    unfocusedTextColor = Ink,
+                    cursorColor = Accent
+                )
+            )
+        }
         item(contentType = "switchRow") {
             Row(
                 Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(17.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("启用宿舍闹钟", fontWeight = FontWeight.SemiBold)
+                    Text("启用闹钟", fontWeight = FontWeight.SemiBold)
                     Text("到点后唤醒全宿舍", color = Muted, fontSize = 12.sp)
                 }
-                Switch(checked = alarmEnabled, onCheckedChange = onEnabledChange, colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White)
+                )
             }
         }
-        item(contentType = "heading") { PageHeading("重复日期", "${repeatDays.size} 天 · 选择需要起床的日子") }
-        item(contentType = "daysRow") {
-            Row(
-                Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                labels.forEachIndexed { i, label ->
-                    val day = i + 1; val selected = day in repeatDays
-                    Column(
-                        Modifier.weight(1f).background(if (selected) Accent else Paper, DayCellShape)
-                            .clickable { onRepeatChange(if (selected) repeatDays - day else repeatDays + day) }
-                            .padding(vertical = 11.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Text("周$label", color = if (selected) Color.White else Muted, fontSize = 11.sp)
-                        Box(Modifier.size(5.dp).background(if (selected) Color.White else Color.Transparent, CircleShape))
+        item(contentType = "actions") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DormActionButton(
+                    text = "保存闹钟",
+                    enabled = days.isNotEmpty(),
+                    dark = true
+                ) {
+                    onSave("%02d:%02d".format(hour, minute), days, label.trim(), enabled)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onCancel) {
+                        Text("取消", color = Muted, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (alarm != null) {
+                        TextButton(onClick = { onDelete(alarm.id) }) {
+                            Text("删除闹钟", color = Liquid.AccentDeep, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
-        }
-        item(contentType = "footer") {
-            Text("系统会按所选时间和日期安排闹钟。Android 12 及以上需要允许「闹钟和提醒」权限。", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
 }
@@ -809,63 +1016,243 @@ private fun TimeWheel(selected: Int, range: Int, modifier: Modifier = Modifier, 
 }
 
 @Composable
-private fun DormPage(modifier: Modifier, members: List<DormMember>) {
+private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
+    val context = LocalContext.current
+    val userRepository = remember { UserRepository.getInstance(context) }
+    val scope = rememberCoroutineScope()
+    val userId = userRepository.currentUserId.orEmpty()
+
+    var user by remember { mutableStateOf<UserEntity?>(null) }
+    LaunchedEffect(userId) { user = userRepository.currentUser() }
+
+    // 订阅本地表：接入后端后由同步层写入同一套表，UI 零改动
+    val myDorm by remember(userId) {
+        if (userId.isNotEmpty()) {
+            userRepository.myDormFlow(userId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(null)
+        }
+    }.collectAsState(initial = null)
+    val members by remember(myDorm?.id) {
+        val dormId = myDorm?.id
+        if (dormId != null) {
+            userRepository.membersFlow(dormId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
+    var createName by remember { mutableStateOf("") }
+    var joinCode by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item(contentType = "heading") { PageHeading("宿舍", "一起起床，开启新的一天。") }
-        item(contentType = "dormCard") {
-            Column(
-                Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(17.dp)
+
+        // 我的账号
+        item(contentType = "account") {
+            Row(
+                Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Hotel, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(25.dp))
-                    LabelPill("${members.size} 位成员", true)
+                Box(Modifier.size(43.dp).background(AvatarTints[0], CircleShape), contentAlignment = Alignment.Center) {
+                    Text((user?.nickname ?: "?").take(1), color = Forest, fontWeight = FontWeight.Bold)
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("我的宿舍", color = Color.White.copy(.63f), fontSize = 12.sp)
-                    Text("早八小分队", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(user?.nickname ?: "未登录", fontWeight = FontWeight.SemiBold)
+                    Text("@${user?.username ?: ""}", color = Muted, fontSize = 11.sp)
                 }
-                HorizontalDivider(color = Color.White.copy(.14f))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text("成员", color = Color.White.copy(.6f), fontSize = 11.sp)
-                        Text("${members.size} / 4", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("邀请码", color = Color.White.copy(.6f), fontSize = 11.sp)
-                        Text("EARLY2026", color = Color(0xFFFFB28D), fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    }
+                TextButton(onClick = {
+                    userRepository.logout()
+                    onLoggedOut()
+                }) {
+                    Text("退出登录", color = Muted, fontSize = 12.sp)
                 }
             }
         }
-        item(contentType = "heading") { PageHeading("成员名单", "一起承担早起挑战。") }
-        items(members, key = { it.id }, contentType = { "member" }) { member ->
-            DormMemberRow(member)
+
+        val dorm = myDorm
+        if (dorm == null) {
+            item(contentType = "createDorm") {
+                Column(
+                    Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("创建宿舍", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("成为房主，生成邀请码拉舍友一起连坐", color = Color.White.copy(.63f), fontSize = 12.sp)
+                    DormTextField(value = createName, onValueChange = { createName = it }, label = "宿舍名称，如 302 早八宿舍")
+                    DormActionButton(text = "创建宿舍", enabled = createName.isNotBlank()) {
+                        scope.launch {
+                            when (val r = userRepository.createDorm(createName)) {
+                                is ApiResult.Ok -> {
+                                    createName = ""
+                                    message = "宿舍创建成功，把邀请码发给舍友吧"
+                                }
+                                is ApiResult.Err -> message = r.message
+                            }
+                        }
+                    }
+                }
+            }
+            item(contentType = "joinDorm") {
+                Column(
+                    Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("加入宿舍", fontWeight = FontWeight.Bold, color = Ink)
+                    Text("输入舍友分享的 6 位邀请码", color = Muted, fontSize = 12.sp)
+                    DormTextField(value = joinCode, onValueChange = { joinCode = it }, label = "邀请码")
+                    DormActionButton(text = "加入宿舍", enabled = joinCode.isNotBlank(), dark = false) {
+                        scope.launch {
+                            when (val r = userRepository.joinDorm(joinCode)) {
+                                is ApiResult.Ok -> {
+                                    joinCode = ""
+                                    message = "已加入「${r.data.name}」"
+                                }
+                                is ApiResult.Err -> message = r.message
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item(contentType = "dormCard") {
+                Column(
+                    Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(17.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Hotel, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(25.dp))
+                        LabelPill("${members.size} 位成员", true)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("我的宿舍", color = Color.White.copy(.63f), fontSize = 12.sp)
+                        Text(dorm.name, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                    }
+                    HorizontalDivider(color = Color.White.copy(.14f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("邀请码", color = Color.White.copy(.6f), fontSize = 11.sp)
+                            Text(dorm.inviteCode, color = Color(0xFFFFB28D), fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        }
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(
+                                android.content.ClipData.newPlainText("邀请码", dorm.inviteCode)
+                            )
+                            android.widget.Toast.makeText(context, "邀请码已复制", android.widget.Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("复制", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+            item(contentType = "heading") { PageHeading("成员名单", "一起承担早起挑战。") }
+            items(members, key = { it.userId }, contentType = { "member" }) { member ->
+                DormMemberRow(member, myUserId = userId)
+            }
+            item(contentType = "leave") {
+                TextButton(onClick = {
+                    scope.launch {
+                        when (val r = userRepository.leaveDorm(dorm.id)) {
+                            is ApiResult.Ok -> message = "已退出宿舍"
+                            is ApiResult.Err -> message = r.message
+                        }
+                    }
+                }) {
+                    Text("退出宿舍", color = Liquid.AccentDeep, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            item(contentType = "footer") {
+                Text(
+                    "响铃确认当前为单机演示（我 + 3 位模拟室友）；接入后端后由真实成员在各自手机上确认。",
+                    color = Muted,
+                    fontSize = 12.sp
+                )
+            }
         }
-        item(contentType = "footer") {
-            Text("当前邀请码仅用于界面展示，暂不支持其他设备加入。", color = Muted, fontSize = 12.sp)
+
+        message?.let { msg ->
+            item(contentType = "message") {
+                Text(msg, color = Liquid.AccentDeep, fontSize = 13.sp)
+            }
         }
     }
 }
 
 @Composable
-private fun DormMemberRow(member: DormMember) {
+private fun DormTextField(value: String, onValueChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color(0xFFFFB28D),
+            unfocusedBorderColor = Color.White.copy(.24f),
+            focusedLabelColor = Color(0xFFFFB28D),
+            unfocusedLabelColor = Color.White.copy(.5f),
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White.copy(.85f),
+            cursorColor = Color(0xFFFFB28D)
+        )
+    )
+}
+
+@Composable
+private fun DormActionButton(text: String, enabled: Boolean = true, dark: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                when {
+                    !enabled -> Color.White.copy(.14f)
+                    dark -> Color(0xFFFFB28D)
+                    else -> Forest
+                }
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = when {
+                !enabled -> Color.White.copy(.5f)
+                dark -> Color(0xFF17231F)
+                else -> Color.White
+            },
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp
+        )
+    }
+}
+
+@Composable
+private fun DormMemberRow(member: DormMemberEntity, myUserId: String) {
+    val isMe = member.userId == myUserId
     Row(
         Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(15.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(43.dp).background(AvatarTints[member.id % AvatarTints.size], CircleShape), contentAlignment = Alignment.Center) {
-            Text(member.name.take(1), color = Forest, fontWeight = FontWeight.Bold)
+        Box(Modifier.size(43.dp).background(AvatarTints[(member.nickname.hashCode() and 0x7fffffff) % AvatarTints.size], CircleShape), contentAlignment = Alignment.Center) {
+            Text(member.nickname.take(1), color = Forest, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(if (member.id == 0) "我" else member.name, fontWeight = FontWeight.SemiBold)
-            Text(if (member.id == 0) "本机成员" else "宿舍成员", color = Muted, fontSize = 11.sp)
+            Text(if (isMe) "${member.nickname}（我）" else member.nickname, fontWeight = FontWeight.SemiBold)
+            Text(if (member.isOwner) "房主" else "宿舍成员", color = Muted, fontSize = 11.sp)
         }
-        if (member.id == 0) LabelPill("你", true) else Icon(Icons.Rounded.Check, null, tint = Green, modifier = Modifier.size(19.dp))
+        if (member.isOwner) LabelPill("房主", true) else if (isMe) LabelPill("你", true)
     }
 }
 

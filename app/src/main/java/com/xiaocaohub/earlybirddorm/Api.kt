@@ -1,0 +1,192 @@
+
+package com.xiaocaohub.earlybirddorm
+
+import java.security.MessageDigest
+import java.util.UUID
+
+// ============ 联机接口契约 ============
+//
+// 账号与宿舍的全部跨端语义都收敛在 Api 接口上。目前由 LocalApi 用本地 Room
+// 实现（单机可完整走通注册/登录/建宿舍/凭码加入的全部流程与错误分支）；
+// 接入后端后新增 RemoteApi（HTTP + WebSocket）实现同一接口并在 Backend.init
+// 处切换，业务层与 UI 零改动。
+
+sealed class ApiResult<out T> {
+    data class Ok<T>(val data: T) : ApiResult<T>()
+    data class Err(val message: String) : ApiResult<Nothing>()
+}
+
+interface Api {
+    suspend fun register(
+        username: String,
+        nickname: String,
+        password: String
+    ): ApiResult<UserEntity>
+
+    suspend fun login(username: String, password: String): ApiResult<UserEntity>
+
+    suspend fun createDorm(name: String, ownerId: String): ApiResult<DormEntity>
+
+    suspend fun joinDorm(inviteCode: String, userId: String): ApiResult<DormEntity>
+
+    suspend fun leaveDorm(dormId: String, userId: String): ApiResult<Unit>
+}
+
+// ============ 后端接入点 ============
+
+object Backend {
+    @Volatile
+    lateinit var api: Api
+        private set
+
+    fun init(db: AppDatabase) {
+        if (!::api.isInitialized) {
+            api = LocalApi(db)
+        }
+    }
+}
+
+// ============ 本地实现 ============
+
+class LocalApi(private val db: AppDatabase) : Api {
+
+    private val users get() = db.userDao()
+    private val dorms get() = db.dormDao()
+
+    override suspend fun register(
+        username: String,
+        nickname: String,
+        password: String
+    ): ApiResult<UserEntity> {
+        val name = username.trim()
+        if (name.length < 3 || name.length > 20) {
+            return ApiResult.Err("用户名需 3-20 个字符")
+        }
+        if (nickname.isBlank()) {
+            return ApiResult.Err("请填写昵称")
+        }
+        if (password.length < 6) {
+            return ApiResult.Err("密码至少 6 位")
+        }
+        if (users.findByUsername(name) != null) {
+            return ApiResult.Err("该用户名已被注册")
+        }
+        val user = UserEntity(
+            id = UUID.randomUUID().toString(),
+            username = name,
+            nickname = nickname.trim(),
+            passwordHash = hashPassword(name, password),
+            createdAt = System.currentTimeMillis()
+        )
+        users.upsert(user)
+        return ApiResult.Ok(user)
+    }
+
+    override suspend fun login(
+        username: String,
+        password: String
+    ): ApiResult<UserEntity> {
+        val name = username.trim()
+        val user = users.findByUsername(name)
+            ?: return ApiResult.Err("用户名或密码错误")
+        if (user.passwordHash != hashPassword(name, password)) {
+            return ApiResult.Err("用户名或密码错误")
+        }
+        return ApiResult.Ok(user)
+    }
+
+    override suspend fun createDorm(
+        name: String,
+        ownerId: String
+    ): ApiResult<DormEntity> {
+        if (name.isBlank()) {
+            return ApiResult.Err("请填写宿舍名称")
+        }
+        val owner = users.findById(ownerId)
+            ?: return ApiResult.Err("请先登录")
+
+        // 邀请码碰撞概率极低，重复则换一个
+        var code = generateInviteCode()
+        while (dorms.findByInviteCode(code) != null) {
+            code = generateInviteCode()
+        }
+        val dorm = DormEntity(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            inviteCode = code,
+            ownerId = ownerId,
+            createdAt = System.currentTimeMillis()
+        )
+        dorms.insertDorm(dorm)
+        dorms.insertMember(
+            DormMemberEntity(
+                dormId = dorm.id,
+                userId = ownerId,
+                nickname = owner.nickname,
+                isOwner = true,
+                joinedAt = System.currentTimeMillis()
+            )
+        )
+        return ApiResult.Ok(dorm)
+    }
+
+    override suspend fun joinDorm(
+        inviteCode: String,
+        userId: String
+    ): ApiResult<DormEntity> {
+        val code = inviteCode.trim().uppercase()
+        if (code.length != 6) {
+            return ApiResult.Err("邀请码为 6 位字符")
+        }
+        val dorm = dorms.findByInviteCode(code)
+            ?: return ApiResult.Err("邀请码无效或宿舍不存在")
+        if (dorms.findMembership(dorm.id, userId) != null) {
+            return ApiResult.Err("你已在该宿舍中")
+        }
+        val user = users.findById(userId)
+            ?: return ApiResult.Err("请先登录")
+        dorms.insertMember(
+            DormMemberEntity(
+                dormId = dorm.id,
+                userId = userId,
+                nickname = user.nickname,
+                isOwner = false,
+                joinedAt = System.currentTimeMillis()
+            )
+        )
+        return ApiResult.Ok(dorm)
+    }
+
+    override suspend fun leaveDorm(dormId: String, userId: String): ApiResult<Unit> {
+        val dorm = dorms.findById(dormId)
+            ?: return ApiResult.Err("宿舍不存在")
+        dorms.removeMember(dormId, userId)
+
+        val rest = dorms.listMembers(dormId)
+        if (rest.isEmpty()) {
+            // 最后一人离开：宿舍解散
+            dorms.deleteDorm(dormId)
+        } else if (dorm.ownerId == userId) {
+            // 房主退出：最早加入的成员接任房主
+            val next = rest.minByOrNull { it.joinedAt }!!
+            dorms.insertDorm(dorm.copy(ownerId = next.userId))
+            dorms.insertMember(next.copy(isOwner = true))
+        }
+        return ApiResult.Ok(Unit)
+    }
+}
+
+// ============ 工具 ============
+
+// 本地演示鉴权用的口令摘要（接后端后删除，由服务端负责凭据校验）
+internal fun hashPassword(username: String, password: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("$username::$password".toByteArray())
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+// 邀请码字符集去掉了易混淆的 0/O/1/I
+internal fun generateInviteCode(): String {
+    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return (1..6).map { chars.random() }.joinToString("")
+}

@@ -46,16 +46,13 @@ class BootReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val saved = AppRepository.getInstance(context)
-                    .getSettings()
-
-                if (saved.alarmEnabled) {
-                    val scheduled = AlarmScheduler.scheduleDailyAlarm(
-                        context,
-                        saved.alarmTime,
-                        parseIntCsv(saved.repeatDaysCsv)
-                    )
-                    Log.i(TAG, "每日闹钟恢复结果：$scheduled")
+                val alarms = AppRepository.getInstance(context).listEnabledAlarms()
+                if (alarms.isEmpty()) {
+                    Log.i(TAG, "没有启用中的闹钟需要恢复")
+                }
+                alarms.forEach { alarm ->
+                    val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
+                    Log.i(TAG, "闹钟恢复结果 id=${alarm.id} ${alarm.time}：$scheduled")
                 }
             } finally {
                 pendingResult.finish()

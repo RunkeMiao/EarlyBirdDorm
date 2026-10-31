@@ -48,13 +48,22 @@ interface AppSettingsDao {
 }
 
 @Database(
-    entities = [AppSettingsEntity::class],
-    version = 1,
+    entities = [
+        AppSettingsEntity::class,
+        UserEntity::class,
+        DormEntity::class,
+        DormMemberEntity::class,
+        AlarmEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun settingsDao(): AppSettingsDao
+    abstract fun userDao(): UserDao
+    abstract fun dormDao(): DormDao
+    abstract fun alarmDao(): AlarmDao
 
     companion object {
         @Volatile
@@ -66,9 +75,13 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "early_bird_dorm.db"
-                ).build().also {
-                    INSTANCE = it
-                }
+                )
+                    // v2 引入多表模型，旧数据为演示数据，直接重建；
+                    // 上线后需要保留数据时再补正式 Migration 并开启 exportSchema
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build().also {
+                        INSTANCE = it
+                    }
             }
         }
     }

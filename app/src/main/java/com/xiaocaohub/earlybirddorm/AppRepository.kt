@@ -8,9 +8,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 class AppRepository private constructor(private val context: Context) {
-    
+
     private val database = AppDatabase.getInstance(context)
     private val dao = database.settingsDao()
+
+    init {
+        // 联机后端接入点初始化（当前为 LocalApi 本地实现）
+        Backend.init(database)
+    }
     
     val settingsFlow: Flow<AppSettingsEntity> = dao.getSettingsFlow().map { 
         it ?: AppSettingsEntity() 
@@ -86,6 +91,32 @@ class AppRepository private constructor(private val context: Context) {
             )
         }
     }
+
+    // ============ 闹钟（多闹钟） ============
+
+    private val alarms = database.alarmDao()
+
+    val alarmsFlow: Flow<List<AlarmEntity>> = alarms.alarmsFlow()
+
+    suspend fun findAlarm(id: Long): AlarmEntity? = alarms.findById(id)
+
+    suspend fun listEnabledAlarms(): List<AlarmEntity> = alarms.listEnabled()
+
+    suspend fun insertAlarm(alarm: AlarmEntity): Long = alarms.insert(alarm)
+
+    suspend fun updateAlarm(
+        id: Long,
+        time: String,
+        repeatDaysCsv: String,
+        label: String,
+        enabled: Boolean,
+        isGroupAlarm: Boolean
+    ) = alarms.update(id, time, repeatDaysCsv, label, enabled, isGroupAlarm)
+
+    suspend fun setAlarmEnabled(id: Long, enabled: Boolean) =
+        alarms.setEnabled(id, enabled)
+
+    suspend fun deleteAlarm(id: Long) = alarms.delete(id)
 
     companion object {
         @Volatile
