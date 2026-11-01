@@ -55,7 +55,7 @@ interface Api {
 // 关闭则回落 LocalApi 单机模式。局域网测试把 DEFAULT_SERVER_URL 换成
 // 运行 server/server.js 的电脑 IP；迁移 VPS 后改地址即可。
 
-const val DEFAULT_SERVER_URL = "http://192.168.183.168:8787"
+const val DEFAULT_SERVER_URL = "http://192.168.183.212:8787"
 internal const val KEY_SYNC_ENABLED = "sync_enabled"
 internal const val KEY_SYNC_BASE_URL = "sync_base_url"
 internal const val KEY_SESSION_TOKEN = "session_token"

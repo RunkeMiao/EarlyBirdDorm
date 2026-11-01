@@ -159,9 +159,11 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
             )
         }
 
+        // 未登录也要能配置服务器地址（新环境第一步就是改地址）
+        SyncSettingsCard()
+
         Text(
-            text = "账号用于在宿舍中标识你的确认身份。当前版本凭据保存在本机，" +
-                "接入后端后可跨设备登录并与舍友同步。",
+            text = "账号用于在宿舍中标识你的确认身份。开启联机后数据保存到服务器，可跨设备登录。",
             color = Liquid.InkSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp,
