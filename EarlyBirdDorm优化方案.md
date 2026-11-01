@@ -252,3 +252,7 @@ HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 
 | 部署 | `deploy-ubuntu-spring.sh` + systemd（JRE 25 + java -jar，开机自启/崩溃拉起）；H2 数据随目录迁移 |
 | 验证 | 全套 curl 契约回归一次通过：注册/登录/建宿舍/凭码加入/me/闹钟推送拉取/确认事件/错误分支(409/404/401)/退出；SSE 流实测推送 hello 事件 |
 | 起点差异 | H2 为全新库，旧 data.json 的测试账号需在新服务重新注册（或日后写导入器） |
+
+### 存储层切换 MySQL（2026-11-01）
+
+主库改为 MySQL（`mysql-connector-j` + `application.yml` 默认配置指向 localhost:3306/earlybird，账号 earlybird）；H2 降级为 dev profile（`--spring.profiles.active=dev` 本地免安装开发）。`deploy-ubuntu-spring.sh` 升级为一条龙：JRE 25 → mysql-server（建库/建账号 utf8mb4）→ jar → systemd。本地无 MySQL（用户选择在虚拟机部署），MySQL 连通验证随 VM 部署进行；dev 档启动冒烟通过。

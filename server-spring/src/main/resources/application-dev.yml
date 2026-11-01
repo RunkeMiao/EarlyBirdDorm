@@ -1,0 +1,8 @@
+# dev profile：本地开发用 H2 文件库（免安装 MySQL）
+# 用法：java -jar earlybird-server.jar --spring.profiles.active=dev
+spring:
+  datasource:
+    url: "jdbc:h2:file:./data/earlybird;DB_CLOSE_ON_EXIT=FALSE"
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
