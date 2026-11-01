@@ -241,3 +241,14 @@ HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 
 真机局域网验证（手机 ↔ 本机服务器）：连通探测 ✅ 注册两账号 ✅ 创建宿舍出邀请码 ✅ 凭码加入 2 成员 ✅（服务端 data.json 终审一致）。调试中修复三个坑：① 网络请求未切 IO 线程（NetworkOnMainThreadException 被误报为“无法连接”）；② 缺 INTERNET 权限；③ RemoteApi create/join 漏写 dorms 表导致宿舍卡不出现。
 
 **待办（联机闭环剩余）**：SSE 订阅接入（成员/确认实时推送）、闹钟配置跨端同步 UI、确认身份切 userId（真实成员各自手机确认）、VPS 部署 + TLS + 真实域名。
+
+### 服务端 Spring Boot 化（2026-10-31，技术选型确定：Spring Boot + Java 25）
+
+| 项 | 内容 |
+|---|---|
+| 工程 | `server-spring/`：Spring Boot 4.1.2 + Java 25 + Spring Web/Security(JWT)/Data JPA + H2 文件库。分层 = web(接口)/security(JWT 过滤器)/service(业务规则)/domain(实体)/repo(JPA 仓库)，与架构图逐层对应 |
+| 契约 | 与旧版 `server/server.js` 逐字段一致（含错误响应 `{"error":..}`），Android 客户端零改动即可切换；旧 Node 版保留为备用 |
+| 同步 | 闹钟整表镜像 + 确认事件追加 + SSE 广播（SseEmitter），语义与 Node 版一致 |
+| 部署 | `deploy-ubuntu-spring.sh` + systemd（JRE 25 + java -jar，开机自启/崩溃拉起）；H2 数据随目录迁移 |
+| 验证 | 全套 curl 契约回归一次通过：注册/登录/建宿舍/凭码加入/me/闹钟推送拉取/确认事件/错误分支(409/404/401)/退出；SSE 流实测推送 hello 事件 |
+| 起点差异 | H2 为全新库，旧 data.json 的测试账号需在新服务重新注册（或日后写导入器） |

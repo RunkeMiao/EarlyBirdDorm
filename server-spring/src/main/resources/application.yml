@@ -1,0 +1,18 @@
+server:
+  port: 8787
+
+# 存储层：H2 文件库（免安装；数据在 ./data/earlybird.mv.db，迁移 VPS 直接带走）
+spring:
+  datasource:
+    url: "jdbc:h2:file:./data/earlybird;DB_CLOSE_ON_EXIT=FALSE"
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+# JWT（上线前务必换成环境变量注入的强随机密钥）
+app:
+  jwt-secret: "earlybird-dev-secret-change-me-before-production-use-please-0123456789"
+  jwt-expiry-days: 7
