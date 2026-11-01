@@ -216,10 +216,39 @@ class AppRepository private constructor(private val context: Context) {
 
     suspend fun listAllAlarms(): List<AlarmEntity> = alarms.list()
 
-    // 闹钟跨端同步：整表替换本地内容（调用方负责先取消旧注册再重新注册）
+    // 闹钟跨端同步：ID 保留式合并（调用方负责先取消旧注册再重新注册）。
+    // 相同「时间+重复日+备注」的行视为同一条闹钟：id 原地保留、只更新变化字段，
+    // 避免整表删除重建导致列表 key 全变、UI 抽动重播动画
     suspend fun replaceAllAlarms(list: List<AlarmEntity>) {
-        alarms.list().forEach { alarms.delete(it.id) }
-        list.forEach { alarms.insert(it) }
+        val remaining = alarms.list().toMutableList()
+        val pendingInserts = mutableListOf<AlarmEntity>()
+
+        for (remote in list) {
+            val match = remaining.firstOrNull {
+                it.time == remote.time &&
+                    it.repeatDaysCsv == remote.repeatDaysCsv &&
+                    it.label == remote.label
+            }
+            if (match != null) {
+                remaining.remove(match)
+                if (match.enabled != remote.enabled || match.isGroupAlarm != remote.isGroupAlarm) {
+                    alarms.update(
+                        id = match.id,
+                        time = remote.time,
+                        repeatDaysCsv = remote.repeatDaysCsv,
+                        label = remote.label,
+                        enabled = remote.enabled,
+                        isGroupAlarm = remote.isGroupAlarm
+                    )
+                }
+            } else {
+                pendingInserts.add(remote)
+            }
+        }
+
+        // 本地多出的（别端已删除/修改了身份）删除；新的插入
+        remaining.forEach { alarms.delete(it.id) }
+        pendingInserts.forEach { alarms.insert(it) }
     }
 
     suspend fun insertAlarm(alarm: AlarmEntity): Long = alarms.insert(alarm)
