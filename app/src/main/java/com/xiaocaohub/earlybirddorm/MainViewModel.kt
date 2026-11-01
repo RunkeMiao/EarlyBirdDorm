@@ -388,7 +388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (Backend.isRemote) {
                 repository.myDormId()?.let { dormId ->
                     runCatching {
-                        when (val r = Backend.api.postRing(dormId, 1, todayString())) {
+                        when (val r = Backend.api.postRing(dormId, 1, todayString(), null)) {
                             is ApiResult.Ok -> {
                                 repository.setLastRingHandled(r.data.triggeredAt)
                                 repository.markRingingSessionStart(r.data.triggeredAt)

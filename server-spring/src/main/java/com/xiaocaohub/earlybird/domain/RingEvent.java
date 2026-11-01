@@ -27,15 +27,24 @@ public class RingEvent {
     @Column(nullable = false, length = 10)
     private String date;
 
+    /**
+     * 事件来源标识。真实闹钟路径为 "alarm:&lt;闹钟id&gt;:&lt;HH:mm&gt;"——
+     * 两台手机的本地闹钟几乎同时触发时，服务端按同源+30 秒窗口合并为
+     * 同一事件（共享会话号）；演示路径为 null，每次开始都新建事件。
+     */
+    @Column(length = 40)
+    private String source;
+
     private long triggeredAt;
 
     protected RingEvent() {
     }
 
-    public RingEvent(String dormId, int round, String date, long triggeredAt) {
+    public RingEvent(String dormId, int round, String date, String source, long triggeredAt) {
         this.dormId = dormId;
         this.round = round;
         this.date = date;
+        this.source = source;
         this.triggeredAt = triggeredAt;
     }
 
@@ -43,5 +52,6 @@ public class RingEvent {
     public String getDormId() { return dormId; }
     public int getRound() { return round; }
     public String getDate() { return date; }
+    public String getSource() { return source; }
     public long getTriggeredAt() { return triggeredAt; }
 }

@@ -165,6 +165,25 @@ class AppRepository private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * 真实到点时上报叫醒事件：两台手机的本地闹钟几乎同时触发，
+     * 服务端按 source（闹钟 id+时间）在 30 秒窗口内合并为同一事件，
+     * 各端采用同一 triggeredAt 作为确认会话号——否则确认永不互通（各响各的）。
+     */
+    suspend fun postRingEventToServer(alarmId: Long, alarmTime: String) {
+        if (!Backend.isRemote) return
+        val dormId = myDormId() ?: return
+        val round = getSettings().round
+        val source = "alarm:$alarmId:$alarmTime"
+        val result = runCatching {
+            Backend.api.postRing(dormId, round, todayString(), source)
+        }.getOrElse { return }
+        if (result is ApiResult.Ok) {
+            markRingingSessionStart(result.data.triggeredAt)
+            setLastRingHandled(result.data.triggeredAt)
+        }
+    }
+
     // 合并别端确认的 userId 集合（联机拉取）。返回 true 表示合并后全员确认
     suspend fun mergeConfirmedUserIds(ids: Set<String>): Boolean {
         if (ids.isEmpty()) return false

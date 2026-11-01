@@ -85,15 +85,26 @@ public class SyncService {
 
     // ============ 叫醒事件（跨端拉铃） ============
 
+    /** 同源合并窗口：同一闹钟两台手机几乎同时触发时共享一个会话号 */
+    private static final long RING_COALESCE_WINDOW_MS = 30_000L;
+
     /** 发起一次叫醒：记录并 SSE 广播，同宿舍其他端据此本地拉响 */
     @Transactional
-    public Dtos.RingEventDto addRingEvent(String dormId, int round, String date) {
+    public Dtos.RingEventDto addRingEvent(String dormId, int round, String date, String source) {
         requireDorm(dormId);
         long now = System.currentTimeMillis();
+
+        // 同源合并：真实闹钟的双机上报（source 相同、30 秒内）复用已有事件，
+        // 保证两台手机拿到同一 triggeredAt 作为确认会话号（确认互认）
+        var latest = ringEvents.findTopByDormIdOrderByTriggeredAtDesc(dormId).orElse(null);
+        if (latest != null && source != null && source.equals(latest.getSource()) &&
+                now - latest.getTriggeredAt() < RING_COALESCE_WINDOW_MS) {
+            return toDto(latest);
+        }
+
         ringEvents.deleteByDormId(dormId);
-        RingEvent saved = ringEvents.save(new RingEvent(dormId, round, date, now));
-        Dtos.RingEventDto dto =
-                new Dtos.RingEventDto(saved.getRound(), saved.getDate(), saved.getTriggeredAt());
+        RingEvent saved = ringEvents.save(new RingEvent(dormId, round, date, source, now));
+        Dtos.RingEventDto dto = toDto(saved);
         sseHub.broadcast(dormId, "ring_started", dto);
         return dto;
     }
@@ -102,8 +113,12 @@ public class SyncService {
     public Dtos.RingEventDto latestRing(String dormId) {
         requireDorm(dormId);
         return ringEvents.findTopByDormIdOrderByTriggeredAtDesc(dormId)
-                .map(e -> new Dtos.RingEventDto(e.getRound(), e.getDate(), e.getTriggeredAt()))
+                .map(this::toDto)
                 .orElse(null);
+    }
+
+    private Dtos.RingEventDto toDto(RingEvent e) {
+        return new Dtos.RingEventDto(e.getRound(), e.getDate(), e.getSource(), e.getTriggeredAt());
     }
 
     private Dtos.Alarm toDto(AlarmRecord a) {

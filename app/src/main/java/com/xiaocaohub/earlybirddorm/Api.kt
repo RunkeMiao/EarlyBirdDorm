@@ -57,8 +57,15 @@ interface Api {
     // 让别端加入宿舍等变更收敛到本机 UI）；单机模式为无操作
     suspend fun refreshCache(): ApiResult<Unit>
 
-    // 叫醒事件（跨端拉铃）：一端发起、别端实时收到后本地拉响
-    suspend fun postRing(dormId: String, round: Int, date: String): ApiResult<RingEvent>
+    // 叫醒事件（跨端拉铃）：一端发起、别端实时收到后本地拉响。
+    // source 标识来源：真实闹钟传 "alarm:…:HH:mm"（服务端对同源 30 秒内
+    // 合并，双机共享会话号）；演示传 null（每次开始都是新事件）
+    suspend fun postRing(
+        dormId: String,
+        round: Int,
+        date: String,
+        source: String?
+    ): ApiResult<RingEvent>
 
     suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?>
 }
@@ -293,7 +300,8 @@ class LocalApi(private val db: AppDatabase) : Api {
     override suspend fun postRing(
         dormId: String,
         round: Int,
-        date: String
+        date: String,
+        source: String?
     ): ApiResult<RingEvent> =
         ApiResult.Ok(RingEvent(round, date, System.currentTimeMillis()))
 

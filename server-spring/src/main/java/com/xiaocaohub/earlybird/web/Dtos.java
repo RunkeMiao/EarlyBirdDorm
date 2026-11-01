@@ -28,7 +28,7 @@ public final class Dtos {
     }
 
     /** 叫醒事件：一端发起响铃，其他端据此本地拉响 */
-    public record RingEventDto(int round, String date, long triggeredAt) {
+    public record RingEventDto(int round, String date, String source, long triggeredAt) {
     }
 
     public record AuthResponse(User user, String token) {

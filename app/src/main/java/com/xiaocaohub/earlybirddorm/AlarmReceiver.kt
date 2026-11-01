@@ -64,11 +64,19 @@ class AlarmReceiver : BroadcastReceiver() {
                 repository.updatePhaseToRinging()
 
                 val alarm = repository.findAlarm(alarmId)
-                if (alarm != null && alarm.enabled) {
-                    val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
-                    Log.i(TAG, "闹钟已续订下一次 id=$alarmId：$scheduled")
+                if (alarm != null) {
+                    // 联机：上报叫醒事件并采用服务端统一会话号——
+                    // 两台手机同刻触发时共享同一会话号，确认互认（否则各响各的）
+                    repository.postRingEventToServer(alarmId, alarm.time)
+
+                    if (alarm.enabled) {
+                        val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
+                        Log.i(TAG, "闹钟已续订下一次 id=$alarmId：$scheduled")
+                    } else {
+                        Log.w(TAG, "到点闹钟已停用，只响铃不续订 id=$alarmId")
+                    }
                 } else {
-                    Log.w(TAG, "到点闹钟已删除或停用，只响铃不续订 id=$alarmId")
+                    Log.w(TAG, "到点闹钟已删除，只响铃 id=$alarmId")
                 }
             } finally {
                 pendingResult.finish()

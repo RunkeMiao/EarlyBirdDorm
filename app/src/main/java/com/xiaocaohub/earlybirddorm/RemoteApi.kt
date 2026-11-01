@@ -255,9 +255,11 @@ class RemoteApi(
     override suspend fun postRing(
         dormId: String,
         round: Int,
-        date: String
+        date: String,
+        source: String?
     ): ApiResult<RingEvent> {
         val payload = JSONObject().put("round", round).put("date", date)
+        source?.let { payload.put("source", it) }
         return when (val r = call("POST", "/api/dorms/$dormId/ring", payload)) {
             is ApiResult.Ok -> ApiResult.Ok(
                 RingEvent(

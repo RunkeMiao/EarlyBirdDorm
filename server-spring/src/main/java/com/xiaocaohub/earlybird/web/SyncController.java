@@ -32,7 +32,7 @@ public class SyncController {
     public record ConfirmRequest(int round, String date, Long sessionId) {
     }
 
-    public record RingRequest(Integer round, String date) {
+    public record RingRequest(Integer round, String date, String source) {
     }
 
     private String currentUserId() {
@@ -82,7 +82,8 @@ public class SyncController {
         String date = (req != null && req.date() != null)
                 ? req.date()
                 : java.time.LocalDate.now().toString();
-        return syncService.addRingEvent(id, round, date);
+        String source = req != null ? req.source() : null;
+        return syncService.addRingEvent(id, round, date, source);
     }
 
     @GetMapping("/{id}/ring")
