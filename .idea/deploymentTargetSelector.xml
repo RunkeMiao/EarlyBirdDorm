@@ -15,12 +15,12 @@
           <targets>
             <Target type="DEFAULT_BOOT">
               <handle>
-                <DeviceId pluginId="PhysicalDevice" identifier="serial=391217ff" />
+                <DeviceId pluginId="PhysicalDevice" identifier="serial=3f227710" />
               </handle>
             </Target>
             <Target type="DEFAULT_BOOT">
               <handle>
-                <DeviceId pluginId="PhysicalDevice" identifier="serial=3f227710" />
+                <DeviceId pluginId="PhysicalDevice" identifier="serial=391217ff" />
               </handle>
             </Target>
           </targets>

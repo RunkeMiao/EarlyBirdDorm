@@ -76,6 +76,7 @@ internal const val KEY_SESSION_TOKEN = "session_token"
 internal const val KEY_SESSION_USER_ID = "session_user_id"
 internal const val KEY_RINGING_SESSION_START = "ringing_session_start"
 internal const val KEY_CONFIRM_NEEDS_RESYNC = "confirm_needs_resync"
+internal const val KEY_LAST_RING_HANDLED = "last_ring_handled"
 
 object Backend {
     private lateinit var appContext: android.content.Context

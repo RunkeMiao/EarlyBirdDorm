@@ -72,11 +72,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val dormId = repository.myDormId()
                 if (dormId != null) {
                     when (val r = Backend.api.pullAlarms(dormId)) {
-                        is ApiResult.Ok -> if (r.data.isNotEmpty()) {
-                            repository.listAllAlarms().forEach {
-                                AlarmScheduler.cancelAlarm(context, it.id)
+                        is ApiResult.Ok -> {
+                            if (r.data.isEmpty()) {
+                                // 服务端还没有闹钟（同步功能上线前创建的本地闹钟）：
+                                // 引导推送本地配置作为初始值，之后各端以服务端为准
+                                val local = repository.listAllAlarms()
+                                if (local.isNotEmpty()) {
+                                    runCatching { Backend.api.pushAlarms(dormId, local) }
+                                }
+                            } else {
+                                repository.listAllAlarms().forEach {
+                                    AlarmScheduler.cancelAlarm(context, it.id)
+                                }
+                                repository.replaceAllAlarms(r.data)
                             }
-                            repository.replaceAllAlarms(r.data)
                         }
                         is ApiResult.Err -> Unit
                     }
@@ -175,11 +184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ============ 连坐演示（单机） ============
 
     // 联机确认同步：响铃期间周期拉取别端确认并合并；
-    // 别端叫醒事件的已处理时间戳（本机发起的用服务端回执标记，防止自我重复拉响）
-    @Volatile
-    private var lastRingHandled = 0L
-
-    // SSE 长连接任务与所连宿舍
+    // SSE 长连接任务与所连宿舍（已处理叫醒时间戳持久化在 AppRepository）
     @Volatile
     private var sseJob: kotlinx.coroutines.Job? = null
 
@@ -225,25 +230,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // SSE 建立/重连后的状态收敛：补发未上报的确认、拉齐进行中的确认、
+    // 补收断线/被杀期间发起且尚未结束的叫醒会话（15 分钟内的未完成会话）
+    private suspend fun handleSseReconnect() {
+        val dormId = repository.myDormId() ?: return
+
+        // ① 补发上报失败的确认（弱网补传）
+        if (repository.confirmNeedsResync() &&
+            settings.value.phase == AlarmPhase.RINGING.name
+        ) {
+            val s = settings.value
+            runCatching {
+                Backend.api.postConfirmation(
+                    dormId, s.round, todayString(), repository.ringingSessionStart()
+                )
+            }.onSuccess {
+                repository.setConfirmResync(false)
+            }
+        }
+
+        // ② 响铃进行中：拉齐断线期间漏掉的别端确认
+        if (settings.value.phase == AlarmPhase.RINGING.name) {
+            val r = Backend.api.fetchConfirmedUserIds(dormId, repository.ringingSessionStart())
+            if (r is ApiResult.Ok && r.data.isNotEmpty()) {
+                if (repository.mergeConfirmedUserIds(r.data)) {
+                    AlarmScheduler.cancelReminder(getApplication())
+                    getApplication<android.app.Application>().startService(
+                        Intent(getApplication(), RingingService::class.java).apply {
+                            action = RingingService.ACTION_STOP_CONFIRMED
+                        }
+                    )
+                }
+            }
+            return
+        }
+
+        // ③ 不在响铃：检查未处理且未结束的叫醒会话（App 被杀时错过了响铃）
+        val ringResult = Backend.api.fetchLatestRing(dormId)
+        if (ringResult !is ApiResult.Ok) return
+        val ring = ringResult.data ?: return
+        val tooOld = System.currentTimeMillis() - ring.triggeredAt > 15 * 60_000L
+        if (ring.triggeredAt <= repository.lastRingHandled() || tooOld) return
+
+        val confirms = Backend.api.fetchConfirmedUserIds(dormId, ring.triggeredAt)
+        val confirmed = if (confirms is ApiResult.Ok) confirms.data else emptySet()
+        val expected = repository.memberViews().map { it.id }.toSet()
+        if (confirmed.size >= expected.size) {
+            // 会话已全员确认结束：仅记录，不再拉响
+            repository.setLastRingHandled(ring.triggeredAt)
+            return
+        }
+        runCatching { handleRemoteRing(ring) }
+    }
+
     // SSE 事件分发（viewModelScope 上执行）
     private suspend fun handleSseEvent(event: String, data: org.json.JSONObject) {
         when (event) {
             "hello" -> {
-                // 连接/重连建立：补发上报失败的确认（弱网补传）
-                if (repository.confirmNeedsResync() &&
-                    settings.value.phase == AlarmPhase.RINGING.name
-                ) {
-                    repository.myDormId()?.let { dormId ->
-                        val s = settings.value
-                        runCatching {
-                            Backend.api.postConfirmation(
-                                dormId, s.round, todayString(), repository.ringingSessionStart()
-                            )
-                        }.onSuccess {
-                            repository.setConfirmResync(false)
-                        }
-                    }
-                }
+                // 连接/重连建立：状态收敛（补确认、拉响铃、补收被杀期间的会话）
+                handleSseReconnect()
             }
             "ring_started" -> {
                 val ringEvent = RingEvent(
@@ -251,7 +296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     date = data.optString("date", ""),
                     triggeredAt = data.optLong("triggeredAt", 0L)
                 )
-                val fresh = ringEvent.triggeredAt > lastRingHandled &&
+                val fresh = ringEvent.triggeredAt > repository.lastRingHandled() &&
                     ringEvent.triggeredAt >= System.currentTimeMillis() - 120_000
                 // 本机刚发起的事件已用服务端回执标记 lastRingHandled，这里自动跳过，
                 // 杜绝「确认后又被自己的事件重新拉响」
@@ -306,7 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // 别端发起的叫醒：本地拉响（与真实闹钟到点同路径）
     private suspend fun handleRemoteRing(event: RingEvent) {
-        lastRingHandled = event.triggeredAt
+        repository.setLastRingHandled(event.triggeredAt)
         repository.updatePhaseToRinging()
         // 用服务端触发时刻对齐所有端的确认会话过滤窗口
         repository.markRingingSessionStart(event.triggeredAt)
@@ -345,7 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching {
                         when (val r = Backend.api.postRing(dormId, 1, todayString())) {
                             is ApiResult.Ok -> {
-                                lastRingHandled = r.data.triggeredAt
+                                repository.setLastRingHandled(r.data.triggeredAt)
                                 repository.markRingingSessionStart(r.data.triggeredAt)
                             }
                             is ApiResult.Err -> Unit

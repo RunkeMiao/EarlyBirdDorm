@@ -154,6 +154,17 @@ class AppRepository private constructor(private val context: Context) {
         }
     }
 
+    // 最近处理过的叫醒事件时间戳（持久化：进程被杀重连后不重复拉响旧会话）
+    fun lastRingHandled(): Long =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_RING_HANDLED, 0L)
+
+    fun setLastRingHandled(at: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putLong(KEY_LAST_RING_HANDLED, at)
+        }
+    }
+
     // 合并别端确认的 userId 集合（联机拉取）。返回 true 表示合并后全员确认
     suspend fun mergeConfirmedUserIds(ids: Set<String>): Boolean {
         if (ids.isEmpty()) return false
