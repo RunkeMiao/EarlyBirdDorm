@@ -256,3 +256,9 @@ HyperOS 已知怪癖（真机实测）：`appops set SCHEDULE_EXACT_ALARM deny` 
 ### 存储层切换 MySQL（2026-11-01）
 
 主库改为 MySQL（`mysql-connector-j` + `application.yml` 默认配置指向 localhost:3306/earlybird，账号 earlybird）；H2 降级为 dev profile（`--spring.profiles.active=dev` 本地免安装开发）。`deploy-ubuntu-spring.sh` 升级为一条龙：JRE 25 → mysql-server（建库/建账号 utf8mb4）→ jar → systemd。本地无 MySQL（用户选择在虚拟机部署），MySQL 连通验证随 VM 部署进行；dev 档启动冒烟通过。
+
+### Ubuntu 虚拟机部署完成（2026-11-01）
+
+目标机 Ubuntu 26.04 LTS（192.168.183.212，桥接）：JRE 25 + MySQL 8.4.11 + systemd 守护，服务地址 http://192.168.183.212:8787。数据库 earlybird / 账号 earlybird（密码需满足 MySQL 8 密码策略：Earlybird123!）。部署踩坑记录：① MySQL 8 密码策略拒绝弱口令；② Ubuntu 上 root@localhost 非免密，SQL 需走 /etc/mysql/debian.cnf 维护凭据（脚本已做双路兼容）；③ PowerShell 发请求正文按 latin1 编码，中文入库成乱码——真机 App 是 UTF-8 不受影响，测试数据须用 App/UTF-8 客户端生成。
+
+MySQL 真实契约回归全绿（注册/建宿舍/加入/闹钟/确认/409/401），Hibernate 建表 utf8mb4 正常。

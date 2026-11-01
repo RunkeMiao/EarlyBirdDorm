@@ -15,7 +15,7 @@ PORT=8787
 SERVICE_USER=earlybird
 DB_NAME=earlybird
 DB_USER=earlybird
-DB_PASS=earlybird123
+DB_PASS='Earlybird123!'
 JAR_SRC="${1:-}"
 
 if [ -z "$JAR_SRC" ] || [ ! -f "$JAR_SRC" ]; then
@@ -33,10 +33,19 @@ fi
 
 echo "==> 2/6 安装 MySQL 并建库建账号"
 apt-get install -y mysql-server
-# 新装的 mysql-server 用 auth_socket：root 系统用户可直接免密执行 SQL
-mysql -u root <<SQL
+# root 认证方式因发行版而异：优先免密 root，其次 debian-sys-maint 维护凭据
+if mysql -u root -e "SELECT 1" >/dev/null 2>&1; then
+  MYSQL_CMD=(mysql -u root)
+elif [ -f /etc/mysql/debian.cnf ]; then
+  MYSQL_CMD=(mysql --defaults-file=/etc/mysql/debian.cnf)
+else
+  echo "    无法免密连接 MySQL，请用 root 手动执行脚本末尾的 SQL"
+  exit 1
+fi
+"${MYSQL_CMD[@]}" <<SQL
 CREATE DATABASE IF NOT EXISTS ${DB_NAME} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
+ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
 GRANT ALL PRIVILEGES ON ${DB_NAME}.* TO '${DB_USER}'@'localhost';
 FLUSH PRIVILEGES;
 SQL

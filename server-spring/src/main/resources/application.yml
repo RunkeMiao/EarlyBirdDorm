@@ -7,7 +7,7 @@ spring:
   datasource:
     url: "jdbc:mysql://localhost:3306/earlybird?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true"
     username: earlybird
-    password: "earlybird123"
+    password: "Earlybird123!"
     driver-class-name: com.mysql.cj.jdbc.Driver
   jpa:
     hibernate:
