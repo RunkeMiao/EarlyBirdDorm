@@ -67,17 +67,20 @@ public class SyncService {
     public List<Dtos.Confirmation> getConfirmations(String dormId) {
         requireDorm(dormId);
         return confirmations.findByDormId(dormId).stream()
-                .map(c -> new Dtos.Confirmation(c.getUserId(), c.getRound(), c.getDate(), c.getConfirmedAt()))
+                .map(c -> new Dtos.Confirmation(c.getUserId(), c.getRound(), c.getDate(),
+                        c.getSessionId(), c.getConfirmedAt()))
                 .toList();
     }
 
     @Transactional
-    public void addConfirmation(String dormId, String userId, int round, String date) {
+    public void addConfirmation(String dormId, String userId, int round, String date, long sessionId) {
         requireDorm(dormId);
         long now = System.currentTimeMillis();
-        Confirmation saved = confirmations.save(new Confirmation(dormId, userId, round, date, now));
+        Confirmation saved = confirmations.save(
+                new Confirmation(dormId, userId, round, date, sessionId, now));
         sseHub.broadcast(dormId, "confirmed",
-                new Dtos.Confirmation(saved.getUserId(), saved.getRound(), saved.getDate(), saved.getConfirmedAt()));
+                new Dtos.Confirmation(saved.getUserId(), saved.getRound(), saved.getDate(),
+                        saved.getSessionId(), saved.getConfirmedAt()));
     }
 
     // ============ 叫醒事件（跨端拉铃） ============

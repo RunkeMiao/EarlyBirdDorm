@@ -24,14 +24,23 @@ public class Confirmation {
     private String date;
     private long confirmedAt;
 
+    /**
+     * 响铃会话号 = 该次叫醒事件的 triggeredAt。
+     * 客户端按会话号精确匹配合并确认，防止上一轮的确认泄漏进新一回合
+     * （旧记录为 0，永不匹配，天然安全）。
+     */
+    private long sessionId;
+
     protected Confirmation() {
     }
 
-    public Confirmation(String dormId, String userId, int round, String date, long confirmedAt) {
+    public Confirmation(String dormId, String userId, int round, String date,
+                        long sessionId, long confirmedAt) {
         this.dormId = dormId;
         this.userId = userId;
         this.round = round;
         this.date = date;
+        this.sessionId = sessionId;
         this.confirmedAt = confirmedAt;
     }
 
@@ -40,5 +49,6 @@ public class Confirmation {
     public String getUserId() { return userId; }
     public int getRound() { return round; }
     public String getDate() { return date; }
+    public long getSessionId() { return sessionId; }
     public long getConfirmedAt() { return confirmedAt; }
 }

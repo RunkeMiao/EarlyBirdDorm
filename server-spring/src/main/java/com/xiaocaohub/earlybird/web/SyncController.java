@@ -29,7 +29,7 @@ public class SyncController {
     public record AlarmsRequest(List<Dtos.Alarm> alarms) {
     }
 
-    public record ConfirmRequest(int round, String date) {
+    public record ConfirmRequest(int round, String date, Long sessionId) {
     }
 
     public record RingRequest(Integer round, String date) {
@@ -61,7 +61,8 @@ public class SyncController {
 
     @PostMapping("/{id}/confirmations")
     public Dtos.OkResponse addConfirmation(@PathVariable String id, @RequestBody ConfirmRequest req) {
-        syncService.addConfirmation(id, currentUserId(), req.round(), req.date());
+        long sessionId = req.sessionId() != null ? req.sessionId() : 0L;
+        syncService.addConfirmation(id, currentUserId(), req.round(), req.date(), sessionId);
         return new Dtos.OkResponse(true);
     }
 

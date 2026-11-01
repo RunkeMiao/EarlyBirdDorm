@@ -33,14 +33,19 @@ interface Api {
     suspend fun leaveDorm(dormId: String, userId: String): ApiResult<Unit>
 
     // 连坐确认事件同步：本机确认上报、拉取别端确认集合。
-    // since 过滤掉早前响铃会话的残留记录（否则旧确认会泄漏进新一回合）。
-    // 单机模式为无操作；联机模式走服务端，弱网时本地先行、拉取时并集合并
-    suspend fun postConfirmation(dormId: String, round: Int, date: String): ApiResult<Unit>
+    // sessionId = 响铃会话号（叫醒事件 triggeredAt），精确匹配防止
+    // 上一轮确认泄漏进新一回合。单机模式为无操作；
+    // 联机模式走服务端，本地先行、断线后可补发
+    suspend fun postConfirmation(
+        dormId: String,
+        round: Int,
+        date: String,
+        sessionId: Long
+    ): ApiResult<Unit>
 
     suspend fun fetchConfirmedUserIds(
         dormId: String,
-        date: String,
-        since: Long
+        sessionId: Long
     ): ApiResult<Set<String>>
 
     // 闹钟配置跨端同步：整表推送/拉取（内容镜像，本地 id 不跨端）
@@ -70,6 +75,7 @@ internal const val KEY_SYNC_BASE_URL = "sync_base_url"
 internal const val KEY_SESSION_TOKEN = "session_token"
 internal const val KEY_SESSION_USER_ID = "session_user_id"
 internal const val KEY_RINGING_SESSION_START = "ringing_session_start"
+internal const val KEY_CONFIRM_NEEDS_RESYNC = "confirm_needs_resync"
 
 object Backend {
     private lateinit var appContext: android.content.Context
@@ -264,13 +270,13 @@ class LocalApi(private val db: AppDatabase) : Api {
     override suspend fun postConfirmation(
         dormId: String,
         round: Int,
-        date: String
+        date: String,
+        sessionId: Long
     ): ApiResult<Unit> = ApiResult.Ok(Unit)
 
     override suspend fun fetchConfirmedUserIds(
         dormId: String,
-        date: String,
-        since: Long
+        sessionId: Long
     ): ApiResult<Set<String>> = ApiResult.Ok(emptySet())
 
     override suspend fun pushAlarms(

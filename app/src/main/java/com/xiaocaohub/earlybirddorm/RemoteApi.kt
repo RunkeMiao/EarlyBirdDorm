@@ -155,9 +155,13 @@ class RemoteApi(
     override suspend fun postConfirmation(
         dormId: String,
         round: Int,
-        date: String
+        date: String,
+        sessionId: Long
     ): ApiResult<Unit> {
-        val payload = JSONObject().put("round", round).put("date", date)
+        val payload = JSONObject()
+            .put("round", round)
+            .put("date", date)
+            .put("sessionId", sessionId)
         return when (val r = call("POST", "/api/dorms/$dormId/confirmations", payload)) {
             is ApiResult.Ok -> ApiResult.Ok(Unit)
             is ApiResult.Err -> r
@@ -166,8 +170,7 @@ class RemoteApi(
 
     override suspend fun fetchConfirmedUserIds(
         dormId: String,
-        date: String,
-        since: Long
+        sessionId: Long
     ): ApiResult<Set<String>> {
         return when (val r = call("GET", "/api/dorms/$dormId/confirmations")) {
             is ApiResult.Ok -> {
@@ -176,11 +179,9 @@ class RemoteApi(
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val item = arr.getJSONObject(i)
-                        // 同一天 + 本次响铃会话之后的记录才算数，
-                        // 否则旧会话的确认会泄漏进新一回合（自动确认 bug）
-                        if (item.optString("date") == date &&
-                            item.optLong("confirmedAt", 0L) >= since
-                        ) {
+                        // 只认本响铃会话的确认（精确相等，无时间窗，
+                        // 上一轮的确认不可能泄漏进新一回合）
+                        if (item.optLong("sessionId", 0L) == sessionId) {
                             ids.add(item.getString("userId"))
                         }
                     }

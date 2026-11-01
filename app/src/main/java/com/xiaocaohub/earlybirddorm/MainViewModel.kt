@@ -228,6 +228,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // SSE 事件分发（viewModelScope 上执行）
     private suspend fun handleSseEvent(event: String, data: org.json.JSONObject) {
         when (event) {
+            "hello" -> {
+                // 连接/重连建立：补发上报失败的确认（弱网补传）
+                if (repository.confirmNeedsResync() &&
+                    settings.value.phase == AlarmPhase.RINGING.name
+                ) {
+                    repository.myDormId()?.let { dormId ->
+                        val s = settings.value
+                        runCatching {
+                            Backend.api.postConfirmation(
+                                dormId, s.round, todayString(), repository.ringingSessionStart()
+                            )
+                        }.onSuccess {
+                            repository.setConfirmResync(false)
+                        }
+                    }
+                }
+            }
             "ring_started" -> {
                 val ringEvent = RingEvent(
                     round = data.optInt("round", 1),
@@ -244,7 +261,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "confirmed" -> {
                 val userId = data.optString("userId", "")
+                val sessionId = data.optLong("sessionId", 0L)
+                // 只认当前响铃会话的确认（会话号精确匹配，旧回合不泄漏）
                 if (userId.isNotEmpty() &&
+                    sessionId == repository.ringingSessionStart() &&
                     settings.value.phase == AlarmPhase.RINGING.name
                 ) {
                     if (repository.mergeConfirmedUserIds(setOf(userId))) {
@@ -293,10 +313,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         RingingService.startFromApp(context)
         AlarmScheduler.scheduleReminder(context)
-        // 补拉断线期间可能漏掉的确认（并集合并；全员则本机立即停铃）
+        // 补拉断线期间可能漏掉的确认（按会话号精确匹配；全员则本机立即停铃）
         repository.myDormId()?.let { dormId ->
-            val since = event.triggeredAt - 120_000L
-            val r = Backend.api.fetchConfirmedUserIds(dormId, todayString(), since)
+            val r = Backend.api.fetchConfirmedUserIds(dormId, event.triggeredAt)
             if (r is ApiResult.Ok && repository.mergeConfirmedUserIds(r.data)) {
                 AlarmScheduler.cancelReminder(context)
                 context.startService(Intent(context, RingingService::class.java).apply {
@@ -318,13 +337,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // 联机模式：通知别端拉铃（服务端 ring 事件，其他手机实时收到即本地响）。
-            // 用服务端回执的 triggeredAt 标记「已处理」，防止自己的 SSE 广播回流
-            // 把刚解除的自己再拉响（确认后重复响铃的根因）
+            // 用服务端回执做两件事：① triggeredAt 记为已处理，防止自己的 SSE
+            // 广播回流把刚解除的自己再拉响；② 作为响铃会话号写入会话起点，
+            // 所有端（含发起端）用同一个号匹配合并确认
             if (Backend.isRemote) {
                 repository.myDormId()?.let { dormId ->
                     runCatching {
                         when (val r = Backend.api.postRing(dormId, 1, todayString())) {
-                            is ApiResult.Ok -> lastRingHandled = r.data.triggeredAt
+                            is ApiResult.Ok -> {
+                                lastRingHandled = r.data.triggeredAt
+                                repository.markRingingSessionStart(r.data.triggeredAt)
+                            }
                             is ApiResult.Err -> Unit
                         }
                     }

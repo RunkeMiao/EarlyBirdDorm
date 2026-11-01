@@ -24,7 +24,7 @@ public final class Dtos {
     public record Alarm(String time, String repeatDaysCsv, boolean enabled, String label, boolean isGroupAlarm) {
     }
 
-    public record Confirmation(String userId, int round, String date, long confirmedAt) {
+    public record Confirmation(String userId, int round, String date, long sessionId, long confirmedAt) {
     }
 
     /** 叫醒事件：一端发起响铃，其他端据此本地拉响 */

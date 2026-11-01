@@ -127,16 +127,31 @@ class AppRepository private constructor(private val context: Context) {
             )
         }
 
-        // 联机模式：确认事件上报服务端（本地先行；上报失败静默，拉取时会合并回来）
+        // 联机模式：确认事件上报服务端（本地先行；上报失败置补发标记，
+        // SSE 重连后由 MainViewModel 补发——弱网确认不再丢失）
         if (Backend.isRemote) {
             val dormId = myDormId()
             if (dormId != null) {
-                runCatching {
-                    Backend.api.postConfirmation(dormId, current.round, todayString())
-                }
+                val result = runCatching {
+                    Backend.api.postConfirmation(
+                        dormId, current.round, todayString(), ringingSessionStart()
+                    )
+                }.getOrElse { ApiResult.Err("network") }
+                setConfirmResync(result is ApiResult.Err)
             }
         }
         return allConfirmed
+    }
+
+    /** 确认事件是否上报失败待补发（SSE 连接建立时由 MainViewModel 处理） */
+    fun confirmNeedsResync(): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CONFIRM_NEEDS_RESYNC, false)
+
+    fun setConfirmResync(needed: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_CONFIRM_NEEDS_RESYNC, needed)
+        }
     }
 
     // 合并别端确认的 userId 集合（联机拉取）。返回 true 表示合并后全员确认
