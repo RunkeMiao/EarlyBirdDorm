@@ -60,8 +60,13 @@ class AppRepository private constructor(private val context: Context) {
     // 记录本次响铃会话开始时刻：拉取别端确认时只认该时刻之后的记录，
     // 否则当天早前回合的确认会泄漏进新一回合（出现"没点就已确认"）
     fun markRingingSessionStart() {
+        markRingingSessionStart(System.currentTimeMillis())
+    }
+
+    // 指定会话起点：跨端拉铃时用服务端触发时刻，保证各端过滤窗口一致
+    fun markRingingSessionStart(at: Long) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-            putLong(KEY_RINGING_SESSION_START, System.currentTimeMillis())
+            putLong(KEY_RINGING_SESSION_START, at)
         }
     }
 

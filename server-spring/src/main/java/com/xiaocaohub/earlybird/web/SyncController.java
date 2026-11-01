@@ -32,6 +32,9 @@ public class SyncController {
     public record ConfirmRequest(int round, String date) {
     }
 
+    public record RingRequest(Integer round, String date) {
+    }
+
     private String currentUserId() {
         return SecurityContextHolder.getContext().getAuthentication().getName();
     }
@@ -67,5 +70,23 @@ public class SyncController {
     @GetMapping("/{id}/events")
     public SseEmitter events(@PathVariable String id) {
         return sseHub.subscribe(id);
+    }
+
+    // ============ 叫醒事件（跨端拉铃） ============
+
+    @PostMapping("/{id}/ring")
+    public Dtos.RingEventDto triggerRing(@PathVariable String id,
+                                         @RequestBody(required = false) RingRequest req) {
+        int round = (req != null && req.round() != null) ? req.round() : 1;
+        String date = (req != null && req.date() != null)
+                ? req.date()
+                : java.time.LocalDate.now().toString();
+        return syncService.addRingEvent(id, round, date);
+    }
+
+    @GetMapping("/{id}/ring")
+    public java.util.Map<String, Object> latestRing(@PathVariable String id) {
+        Dtos.RingEventDto event = syncService.latestRing(id);
+        return event == null ? java.util.Map.of() : java.util.Map.of("event", event);
     }
 }

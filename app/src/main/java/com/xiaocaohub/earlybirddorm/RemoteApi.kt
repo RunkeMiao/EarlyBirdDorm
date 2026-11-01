@@ -249,6 +249,40 @@ class RemoteApi(
         return ApiResult.Ok(Unit)
     }
 
+    // ============ 叫醒事件（跨端拉铃） ============
+
+    override suspend fun postRing(
+        dormId: String,
+        round: Int,
+        date: String
+    ): ApiResult<Unit> {
+        val payload = JSONObject().put("round", round).put("date", date)
+        return when (val r = call("POST", "/api/dorms/$dormId/ring", payload)) {
+            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Err -> r
+        }
+    }
+
+    override suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?> {
+        return when (val r = call("GET", "/api/dorms/$dormId/ring")) {
+            is ApiResult.Ok -> {
+                val event = r.data.optJSONObject("event")
+                ApiResult.Ok(
+                    if (event != null) {
+                        RingEvent(
+                            round = event.optInt("round", 1),
+                            date = event.optString("date", ""),
+                            triggeredAt = event.optLong("triggeredAt", 0L)
+                        )
+                    } else {
+                        null
+                    }
+                )
+            }
+            is ApiResult.Err -> r
+        }
+    }
+
     suspend fun pullMe() {
         when (val r = call("GET", "/api/me")) {
             is ApiResult.Ok -> {

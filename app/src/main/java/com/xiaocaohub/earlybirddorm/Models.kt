@@ -51,3 +51,11 @@ fun parseStringCsv(csv: String): Set<String> =
 fun todayString(): String =
     java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
         .format(java.util.Date())
+
+// 别端发起的叫醒事件（跨端拉铃）：triggeredAt 为服务端时间戳，
+// 各端用同一时间戳对齐确认会话过滤
+data class RingEvent(
+    val round: Int,
+    val date: String,
+    val triggeredAt: Long
+)

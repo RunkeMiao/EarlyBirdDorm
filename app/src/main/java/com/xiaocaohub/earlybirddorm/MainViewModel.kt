@@ -176,6 +176,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // 联机确认同步：响铃期间周期拉取别端确认并合并；
     // 若别端先凑齐全员则本机也要停铃
+    // 别端叫醒事件的已处理时间戳（本机发起的不回读）
+    @Volatile
+    private var lastRingHandled = 0L
+
     init {
         // 联机成员缓存刷新：别端加入宿舍/退出等变更靠周期拉取收敛到本机。
         // SSE 客户端接入后可替换为实时推送（服务端事件已就绪）
@@ -184,6 +188,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 kotlinx.coroutines.delay(30_000)
                 if (Backend.isRemote) {
                     runCatching { Backend.api.refreshCache() }
+                }
+            }
+        }
+        // 跨端拉铃：别端「开始叫醒测试」/发起叫醒后，本机轮询到事件即本地拉响
+        // （与真实到点闹钟同路径：前台响铃 + 每分钟提醒轮询）。
+        // 后台进程启动前台服务可能被系统限制（12+）；此时靠真实闹钟路径兜底
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(8000)
+                if (!Backend.isRemote) continue
+                if (settings.value.phase == AlarmPhase.RINGING.name) continue
+                val dormId = repository.myDormId() ?: continue
+                when (val r = Backend.api.fetchLatestRing(dormId)) {
+                    is ApiResult.Ok -> {
+                        val event = r.data ?: continue
+                        val fresh = event.triggeredAt > lastRingHandled &&
+                            event.triggeredAt >= System.currentTimeMillis() - 120_000
+                        if (fresh) {
+                            runCatching { handleRemoteRing(event) }
+                        }
+                    }
+                    is ApiResult.Err -> Unit
                 }
             }
         }
@@ -245,6 +271,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // 别端发起的叫醒：本地拉响（与真实闹钟到点同路径）
+    private suspend fun handleRemoteRing(event: RingEvent) {
+        lastRingHandled = event.triggeredAt
+        repository.updatePhaseToRinging()
+        // 用服务端触发时刻对齐所有端的确认会话过滤窗口
+        repository.markRingingSessionStart(event.triggeredAt)
+        val context = getApplication<Application>()
+        RingingService.startFromApp(context)
+        AlarmScheduler.scheduleReminder(context)
+    }
+
     fun startSimulation(context: Context) {
         viewModelScope.launch {
             repository.markRingingSessionStart()
@@ -255,6 +292,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     phase = AlarmPhase.RINGING.name,
                     statusMessage = "第 1 轮真实响铃开始，请全员确认。"
                 )
+            }
+            // 联机模式：通知别端拉铃（服务端 ring 事件，其他手机 8 秒内本地响）
+            if (Backend.isRemote) {
+                repository.myDormId()?.let { dormId ->
+                    runCatching { Backend.api.postRing(dormId, 1, todayString()) }
+                }
             }
             val started = runCatching {
                 RingingService.startFromApp(context)

@@ -27,6 +27,10 @@ public final class Dtos {
     public record Confirmation(String userId, int round, String date, long confirmedAt) {
     }
 
+    /** 叫醒事件：一端发起响铃，其他端据此本地拉响 */
+    public record RingEventDto(int round, String date, long triggeredAt) {
+    }
+
     public record AuthResponse(User user, String token) {
     }
 

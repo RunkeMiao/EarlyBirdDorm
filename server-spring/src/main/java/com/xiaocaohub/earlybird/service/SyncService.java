@@ -2,6 +2,7 @@ package com.xiaocaohub.earlybird.service;
 
 import com.xiaocaohub.earlybird.domain.AlarmRecord;
 import com.xiaocaohub.earlybird.domain.Confirmation;
+import com.xiaocaohub.earlybird.domain.RingEvent;
 import com.xiaocaohub.earlybird.repo.AlarmRecordRepository;
 import com.xiaocaohub.earlybird.repo.ConfirmationRepository;
 import com.xiaocaohub.earlybird.web.ApiException;
@@ -21,13 +22,16 @@ public class SyncService {
 
     private final AlarmRecordRepository alarms;
     private final ConfirmationRepository confirmations;
+    private final com.xiaocaohub.earlybird.repo.RingEventRepository ringEvents;
     private final DormService dormService;
     private final SseHub sseHub;
 
     public SyncService(AlarmRecordRepository alarms, ConfirmationRepository confirmations,
+                       com.xiaocaohub.earlybird.repo.RingEventRepository ringEvents,
                        DormService dormService, SseHub sseHub) {
         this.alarms = alarms;
         this.confirmations = confirmations;
+        this.ringEvents = ringEvents;
         this.dormService = dormService;
         this.sseHub = sseHub;
     }
@@ -74,6 +78,29 @@ public class SyncService {
         Confirmation saved = confirmations.save(new Confirmation(dormId, userId, round, date, now));
         sseHub.broadcast(dormId, "confirmed",
                 new Dtos.Confirmation(saved.getUserId(), saved.getRound(), saved.getDate(), saved.getConfirmedAt()));
+    }
+
+    // ============ 叫醒事件（跨端拉铃） ============
+
+    /** 发起一次叫醒：记录并 SSE 广播，同宿舍其他端据此本地拉响 */
+    @Transactional
+    public Dtos.RingEventDto addRingEvent(String dormId, int round, String date) {
+        requireDorm(dormId);
+        long now = System.currentTimeMillis();
+        ringEvents.deleteByDormId(dormId);
+        RingEvent saved = ringEvents.save(new RingEvent(dormId, round, date, now));
+        Dtos.RingEventDto dto =
+                new Dtos.RingEventDto(saved.getRound(), saved.getDate(), saved.getTriggeredAt());
+        sseHub.broadcast(dormId, "ring_started", dto);
+        return dto;
+    }
+
+    @Transactional(readOnly = true)
+    public Dtos.RingEventDto latestRing(String dormId) {
+        requireDorm(dormId);
+        return ringEvents.findTopByDormIdOrderByTriggeredAtDesc(dormId)
+                .map(e -> new Dtos.RingEventDto(e.getRound(), e.getDate(), e.getTriggeredAt()))
+                .orElse(null);
     }
 
     private Dtos.Alarm toDto(AlarmRecord a) {

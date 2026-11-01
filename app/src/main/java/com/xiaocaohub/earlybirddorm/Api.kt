@@ -51,6 +51,11 @@ interface Api {
     // 拉取「我的账号 + 宿舍 + 成员」并刷新本地缓存（联机模式周期/回前台调用，
     // 让别端加入宿舍等变更收敛到本机 UI）；单机模式为无操作
     suspend fun refreshCache(): ApiResult<Unit>
+
+    // 叫醒事件（跨端拉铃）：一端发起、别端轮询拉取后本地拉响
+    suspend fun postRing(dormId: String, round: Int, date: String): ApiResult<Unit>
+
+    suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?>
 }
 
 // ============ 后端接入点 ============
@@ -270,6 +275,15 @@ class LocalApi(private val db: AppDatabase) : Api {
         ApiResult.Ok(emptyList())
 
     override suspend fun refreshCache(): ApiResult<Unit> = ApiResult.Ok(Unit)
+
+    override suspend fun postRing(
+        dormId: String,
+        round: Int,
+        date: String
+    ): ApiResult<Unit> = ApiResult.Ok(Unit)
+
+    override suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?> =
+        ApiResult.Ok(null)
 }
 
 // ============ 工具 ============
