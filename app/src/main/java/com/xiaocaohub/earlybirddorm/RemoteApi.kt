@@ -242,8 +242,13 @@ class RemoteApi(
 
     // ============ 缓存回写 ============
 
-    // 拉取服务端「我的账号 + 我的宿舍」并回写本地表，
+    // 拉取「我的账号 + 我的宿舍」并回写本地表，
     // 让既有 UI（读 Room Flow）在联机模式下照常工作
+    override suspend fun refreshCache(): ApiResult<Unit> {
+        pullMe()
+        return ApiResult.Ok(Unit)
+    }
+
     suspend fun pullMe() {
         when (val r = call("GET", "/api/me")) {
             is ApiResult.Ok -> {

@@ -47,6 +47,10 @@ interface Api {
     suspend fun pushAlarms(dormId: String, alarms: List<AlarmEntity>): ApiResult<Unit>
 
     suspend fun pullAlarms(dormId: String): ApiResult<List<AlarmEntity>>
+
+    // 拉取「我的账号 + 宿舍 + 成员」并刷新本地缓存（联机模式周期/回前台调用，
+    // 让别端加入宿舍等变更收敛到本机 UI）；单机模式为无操作
+    suspend fun refreshCache(): ApiResult<Unit>
 }
 
 // ============ 后端接入点 ============
@@ -264,6 +268,8 @@ class LocalApi(private val db: AppDatabase) : Api {
 
     override suspend fun pullAlarms(dormId: String): ApiResult<List<AlarmEntity>> =
         ApiResult.Ok(emptyList())
+
+    override suspend fun refreshCache(): ApiResult<Unit> = ApiResult.Ok(Unit)
 }
 
 // ============ 工具 ============

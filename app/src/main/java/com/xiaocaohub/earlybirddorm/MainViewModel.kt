@@ -65,9 +65,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 用它注册会把用户真实设置覆盖成默认值
     fun rearmAllAlarms(context: Context) {
         viewModelScope.launch {
-            // 联机模式：先拉服务端闹钟配置整表对齐，再统一注册，
-            // 保证宿舍各端的闹钟内容与响铃时间一致
+            // 联机模式：先刷新账号/宿舍/成员缓存，再拉闹钟配置整表对齐，
+            // 最后统一注册——保证宿舍各端的成员与闹钟都与服务端一致
             if (Backend.isRemote) {
+                runCatching { Backend.api.refreshCache() }
                 val dormId = repository.myDormId()
                 if (dormId != null) {
                     when (val r = Backend.api.pullAlarms(dormId)) {
@@ -176,6 +177,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 联机确认同步：响铃期间周期拉取别端确认并合并；
     // 若别端先凑齐全员则本机也要停铃
     init {
+        // 联机成员缓存刷新：别端加入宿舍/退出等变更靠周期拉取收敛到本机。
+        // SSE 客户端接入后可替换为实时推送（服务端事件已就绪）
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                if (Backend.isRemote) {
+                    runCatching { Backend.api.refreshCache() }
+                }
+            }
+        }
         viewModelScope.launch {
             var syncJob: kotlinx.coroutines.Job? = null
             settings.collect { s ->
