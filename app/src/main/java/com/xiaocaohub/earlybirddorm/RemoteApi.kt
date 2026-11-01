@@ -255,10 +255,18 @@ class RemoteApi(
         dormId: String,
         round: Int,
         date: String
-    ): ApiResult<Unit> {
+    ): ApiResult<RingEvent> {
         val payload = JSONObject().put("round", round).put("date", date)
         return when (val r = call("POST", "/api/dorms/$dormId/ring", payload)) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> ApiResult.Ok(
+                RingEvent(
+                    round = r.data.optInt("round", round),
+                    date = r.data.optString("date", date),
+                    // 用服务端触发时刻：发起端据此把自己的事件标记为已处理，
+                    // 避免「确认后又被自己的事件重新拉响」
+                    triggeredAt = r.data.optLong("triggeredAt", System.currentTimeMillis())
+                )
+            )
             is ApiResult.Err -> r
         }
     }

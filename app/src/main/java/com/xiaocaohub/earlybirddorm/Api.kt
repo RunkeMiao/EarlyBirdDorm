@@ -52,8 +52,8 @@ interface Api {
     // 让别端加入宿舍等变更收敛到本机 UI）；单机模式为无操作
     suspend fun refreshCache(): ApiResult<Unit>
 
-    // 叫醒事件（跨端拉铃）：一端发起、别端轮询拉取后本地拉响
-    suspend fun postRing(dormId: String, round: Int, date: String): ApiResult<Unit>
+    // 叫醒事件（跨端拉铃）：一端发起、别端实时收到后本地拉响
+    suspend fun postRing(dormId: String, round: Int, date: String): ApiResult<RingEvent>
 
     suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?>
 }
@@ -113,6 +113,13 @@ object Backend {
                 putString(KEY_SYNC_BASE_URL, value.trim())
             }
         }
+
+    // 当前生效的服务端地址（联机模式）；SSE 建连用
+    val activeBaseUrl: String?
+        get() = if (isRemote) serverUrl else null
+
+    // 当前登录会话的 Bearer Token；SSE 建连用
+    fun sessionToken(): String? = prefs().getString(KEY_SESSION_TOKEN, null)
 
     private fun prefs() =
         appContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
@@ -280,7 +287,8 @@ class LocalApi(private val db: AppDatabase) : Api {
         dormId: String,
         round: Int,
         date: String
-    ): ApiResult<Unit> = ApiResult.Ok(Unit)
+    ): ApiResult<RingEvent> =
+        ApiResult.Ok(RingEvent(round, date, System.currentTimeMillis()))
 
     override suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?> =
         ApiResult.Ok(null)
