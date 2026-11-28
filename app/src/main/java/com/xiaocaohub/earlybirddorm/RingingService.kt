@@ -37,6 +37,8 @@ class RingingService : Service() {
             
         const val ACTION_STOP_CONFIRMED =
             "com.xiaocaohub.earlybirddorm.STOP_CONFIRMED"
+        const val ACTION_START_PERSONAL = "com.xiaocaohub.earlybirddorm.START_PERSONAL_RINGING"
+        const val ACTION_STOP_PERSONAL = "com.xiaocaohub.earlybirddorm.STOP_PERSONAL_RINGING"
 
         // 一名成员确认清醒（全屏响铃页/通知栏「我已清醒」共用），全员确认时停铃。
         // memberId 为 null 表示确认本人（按成员视图解析）
@@ -55,6 +57,10 @@ class RingingService : Service() {
         // 用户在通知栏/应用内主动暂停本轮后置位，提醒闹钟重新拉响时清除
         @Volatile
         var isPausedByUser: Boolean = false
+            private set
+
+        @Volatile
+        var isPersonalRinging: Boolean = false
             private set
 
         fun startFromApp(context: Context) {
@@ -76,6 +82,12 @@ class RingingService : Service() {
             context.startService(intent)
         }
 
+        fun stopPersonalFromApp(context: Context) {
+            context.startService(Intent(context, RingingService::class.java).apply {
+                action = ACTION_STOP_PERSONAL
+            })
+        }
+
         // 确认一名成员清醒；memberId 为 null 时确认本人
         fun confirmMember(context: Context, memberId: String? = null) {
             val intent = Intent(context, RingingService::class.java).apply {
@@ -87,6 +99,7 @@ class RingingService : Service() {
     }
 
     private var player: MediaPlayer? = null
+    private var personalSession = false
 
     // 响铃伴随效果：振动（静音模式也要能叫醒）+ 渐进音量（20 秒从 25% 升满）
     private var vibrator: Vibrator? = null
@@ -109,6 +122,13 @@ class RingingService : Service() {
                 // 暂停当前响铃，但尚未全员确认，安排一分钟后提醒
                 isPausedByUser = true
                 AlarmScheduler.scheduleReminder(this)
+                stopRinging()
+                return START_NOT_STICKY
+            }
+
+            ACTION_STOP_PERSONAL -> {
+                personalSession = false
+                isPersonalRinging = false
                 stopRinging()
                 return START_NOT_STICKY
             }
@@ -139,6 +159,27 @@ class RingingService : Service() {
             }
 
             ACTION_START -> {
+                personalSession = false
+                isPersonalRinging = false
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification()
+                )
+
+                startRinging()
+
+                runCatching {
+                    startActivity(
+                        Intent(this, RingingActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+
+            ACTION_START_PERSONAL -> {
+                personalSession = true
+                isPersonalRinging = true
                 // 先进入前台，再执行较长时间的播放任务。
                 isPausedByUser = false
                 startForeground(
@@ -243,7 +284,7 @@ class RingingService : Service() {
     private fun onPlaybackFailed(reason: String) {
         releasePlayer()
 
-        AlarmScheduler.scheduleReminder(this)
+        if (!personalSession) AlarmScheduler.scheduleReminder(this)
 
         val manager = getSystemService(
             Context.NOTIFICATION_SERVICE
@@ -277,7 +318,7 @@ class RingingService : Service() {
             this,
             RingingService::class.java
         ).apply {
-            action = ACTION_STOP
+            action = if (personalSession) ACTION_STOP_PERSONAL else ACTION_STOP
         }
 
         val stopPendingIntent = PendingIntent.getService(
@@ -329,14 +370,16 @@ class RingingService : Service() {
             .setContentIntent(openPendingIntent)
             .addAction(
                 android.R.drawable.ic_media_pause,
-                "暂时停止本轮",
+                if (personalSession) "停止闹钟" else "暂时停止本轮",
                 stopPendingIntent
             )
-            .addAction(
+            .apply {
+                if (!personalSession) addAction(
                 android.R.drawable.ic_menu_today,
                 "我已清醒",
                 confirmPendingIntent
-            )
+                )
+            }
             .build()
     }
 
@@ -392,6 +435,7 @@ class RingingService : Service() {
     }
 
     override fun onDestroy() {
+        isPersonalRinging = false
         releasePlayer()
         super.onDestroy()
     }

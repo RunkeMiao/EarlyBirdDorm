@@ -24,7 +24,7 @@ public class RingEvent {
 
     private int round;
 
-    @Column(nullable = false, length = 10)
+    @Column(name = "event_date", nullable = false, length = 10)
     private String date;
 
     /**

@@ -20,3 +20,6 @@ app/build/
 server/data.json
 server-spring/target/
 server-spring/data/
+server-spring/.env
+server-spring/.m2/
+server-spring/.idea/

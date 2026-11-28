@@ -1,20 +1,29 @@
 server:
-  port: 8787
+  port: ${SERVER_PORT:8787}
+  address: ${SERVER_ADDRESS:0.0.0.0}
+  forward-headers-strategy: framework
 
-# 主库：MySQL（Ubuntu 虚拟机 / 将来 VPS 上的 mysql-server）
-# 本地开发没有 MySQL 时用 dev profile：java -jar xxx.jar --spring.profiles.active=dev（H2 文件库）
 spring:
+  profiles:
+    # 本机未指定 profile 时使用 H2 开发配置；Ubuntu systemd 服务显式启用 prod。
+    default: dev
   datasource:
-    url: "jdbc:mysql://localhost:3306/earlybird?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true"
-    username: earlybird
-    password: "Earlybird123!"
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
   jpa:
     hibernate:
-      ddl-auto: update
+      # 正式环境使用 validate；数据库结构由 Flyway 迁移脚本维护。
+      ddl-auto: ${DDL_AUTO:validate}
     open-in-view: false
+  jackson:
+    default-property-inclusion: non_null
 
-# JWT（上线前务必换成环境变量注入的强随机密钥）
 app:
-  jwt-secret: "earlybird-dev-secret-change-me-before-production-use-please-0123456789"
-  jwt-expiry-days: 7
+  jwt-secret: ${JWT_SECRET}
+  jwt-expiry-days: ${JWT_EXPIRY_DAYS:7}
+
+management:
+  endpoints:
+    enabled-by-default: false

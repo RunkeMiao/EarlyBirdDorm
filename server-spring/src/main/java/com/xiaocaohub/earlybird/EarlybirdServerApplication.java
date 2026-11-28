@@ -2,6 +2,7 @@ package com.xiaocaohub.earlybird;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * 早八连坐联机服务端。
@@ -14,6 +15,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  *   repo/     存储层：Spring Data JPA 仓库
  */
 @SpringBootApplication
+@EnableScheduling
 public class EarlybirdServerApplication {
     public static void main(String[] args) {
         SpringApplication.run(EarlybirdServerApplication.class, args);

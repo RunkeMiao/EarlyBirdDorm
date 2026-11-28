@@ -166,7 +166,7 @@ object AlarmScheduler {
     }
 
     private fun alarmRequestCode(alarmId: Long): Int =
-        (ALARM_REQUEST_CODE_BASE + (alarmId % 1000)).toInt()
+        (ALARM_REQUEST_CODE_BASE + (alarmId % 1000000)).toInt()
 
     private fun pendingIntentWithId(context: Context, alarmId: Long): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {

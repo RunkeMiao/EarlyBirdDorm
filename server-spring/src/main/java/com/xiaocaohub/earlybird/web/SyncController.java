@@ -43,12 +43,13 @@ public class SyncController {
 
     @GetMapping("/{id}/alarms")
     public Dtos.AlarmsResponse getAlarms(@PathVariable String id) {
+        syncService.requireMember(id, currentUserId());
         return new Dtos.AlarmsResponse(syncService.getAlarms(id));
     }
 
     @PostMapping("/{id}/alarms")
     public Dtos.OkResponse replaceAlarms(@PathVariable String id, @RequestBody AlarmsRequest req) {
-        syncService.replaceAlarms(id, req.alarms() == null ? List.of() : req.alarms());
+        syncService.replaceAlarms(id, req.alarms() == null ? List.of() : req.alarms(), currentUserId());
         return new Dtos.OkResponse(true);
     }
 
@@ -56,11 +57,13 @@ public class SyncController {
 
     @GetMapping("/{id}/confirmations")
     public Dtos.ConfirmationsResponse getConfirmations(@PathVariable String id) {
+        syncService.requireMember(id, currentUserId());
         return new Dtos.ConfirmationsResponse(syncService.getConfirmations(id));
     }
 
     @PostMapping("/{id}/confirmations")
     public Dtos.OkResponse addConfirmation(@PathVariable String id, @RequestBody ConfirmRequest req) {
+        syncService.requireMember(id, currentUserId());
         long sessionId = req.sessionId() != null ? req.sessionId() : 0L;
         syncService.addConfirmation(id, currentUserId(), req.round(), req.date(), sessionId);
         return new Dtos.OkResponse(true);
@@ -70,6 +73,7 @@ public class SyncController {
 
     @GetMapping("/{id}/events")
     public SseEmitter events(@PathVariable String id) {
+        syncService.requireMember(id, currentUserId());
         return sseHub.subscribe(id);
     }
 
@@ -78,6 +82,7 @@ public class SyncController {
     @PostMapping("/{id}/ring")
     public Dtos.RingEventDto triggerRing(@PathVariable String id,
                                          @RequestBody(required = false) RingRequest req) {
+        syncService.requireMember(id, currentUserId());
         int round = (req != null && req.round() != null) ? req.round() : 1;
         String date = (req != null && req.date() != null)
                 ? req.date()
@@ -88,6 +93,7 @@ public class SyncController {
 
     @GetMapping("/{id}/ring")
     public java.util.Map<String, Object> latestRing(@PathVariable String id) {
+        syncService.requireMember(id, currentUserId());
         Dtos.RingEventDto event = syncService.latestRing(id);
         return event == null ? java.util.Map.of() : java.util.Map.of("event", event);
     }

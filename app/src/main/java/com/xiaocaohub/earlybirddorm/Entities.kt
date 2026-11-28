@@ -50,6 +50,7 @@ data class DormMemberEntity(
 @Entity(tableName = "alarms")
 data class AlarmEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val uuid: String = java.util.UUID.randomUUID().toString(),
     // "HH:mm"
     val time: String,
     // 重复日 CSV，周一=1 … 周日=7
@@ -59,6 +60,8 @@ data class AlarmEntity(
     val label: String = "",
     // true=宿舍集体连坐闹钟（响铃需全员确认）；false=个人普通闹钟（响铃即停）
     val isGroupAlarm: Boolean = true,
+    // 个人闹钟固定归属本机；仅宿舍共享闹钟参与远程快照同步。
+    val isPersonal: Boolean = false,
     val createdAt: Long = 0
 )
 
@@ -148,6 +151,22 @@ interface AlarmDao {
     )
     suspend fun update(
         id: Long,
+        time: String,
+        repeatDaysCsv: String,
+        label: String,
+        enabled: Boolean,
+        isGroupAlarm: Boolean
+    )
+
+    @Query("UPDATE alarms SET time = :time, repeatDaysCsv = :repeatDaysCsv, label = :label, enabled = :enabled, isGroupAlarm = :isGroupAlarm, isPersonal = :isPersonal WHERE id = :id")
+    suspend fun updateWithScope(id: Long, time: String, repeatDaysCsv: String, label: String, enabled: Boolean, isGroupAlarm: Boolean, isPersonal: Boolean)
+
+    @Query(
+        "UPDATE alarms SET time = :time, repeatDaysCsv = :repeatDaysCsv, " +
+            "label = :label, enabled = :enabled, isGroupAlarm = :isGroupAlarm WHERE uuid = :uuid"
+    )
+    suspend fun updateWithUuid(
+        uuid: String,
         time: String,
         repeatDaysCsv: String,
         label: String,

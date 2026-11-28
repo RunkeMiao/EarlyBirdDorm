@@ -1,6 +1,6 @@
 [Unit]
-Description=EarlyBird Dorm sync server (早八连坐联机服务端 · Spring Boot)
-After=network-online.target
+Description=早八连坐 Spring 后端服务
+After=network-online.target mysql.service
 Wants=network-online.target
 
 [Service]
@@ -8,11 +8,18 @@ Type=simple
 User=earlybird
 Group=earlybird
 WorkingDirectory=/opt/earlybird-server
-ExecStart=/usr/bin/java -jar /opt/earlybird-server/earlybird-server.jar
-Environment=PORT=8787
-# 崩溃/异常退出后 3 秒自动拉起
-Restart=always
-RestartSec=3
+EnvironmentFile=/etc/earlybird-server.env
+Environment=SPRING_PROFILES_ACTIVE=prod
+Environment=SERVER_PORT=8787
+Environment=SERVER_ADDRESS=127.0.0.1
+Environment=DDL_AUTO=validate
+ExecStart=/usr/bin/java -XX:MaxRAMPercentage=75 -jar /opt/earlybird-server/earlybird-server.jar
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target

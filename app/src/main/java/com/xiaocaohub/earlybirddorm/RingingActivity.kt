@@ -71,6 +71,34 @@ private val RingingTextDim = Color(0xFF9BA8A2)
 @Composable
 private fun RingingScreen(onDismiss: () -> Unit) {
     val context = LocalContext.current
+    var personalRinging by remember { mutableStateOf(RingingService.isPersonalRinging) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            personalRinging = RingingService.isPersonalRinging
+            delay(250)
+            if (!personalRinging) {
+                onDismiss()
+                break
+            }
+        }
+    }
+    if (personalRinging) {
+        Column(
+            modifier = Modifier.fillMaxSize().background(RingingBg).padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+        ) {
+            Text("个人闹钟", color = RingingAccent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            Text("起床啦，今天也要元气满满。", color = Color.White, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(32.dp))
+            BigRingingButton(text = "停止闹钟", filled = true, enabled = true) {
+                RingingService.stopPersonalFromApp(context)
+                onDismiss()
+            }
+        }
+        return
+    }
     val repository = remember { AppRepository.getInstance(context) }
     val settings by repository.settingsFlow.collectAsState(initial = AppSettingsEntity())
 

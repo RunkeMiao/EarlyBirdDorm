@@ -58,16 +58,14 @@ class AlarmReceiver : BroadcastReceiver() {
             try {
                 val repository = AppRepository.getInstance(context)
 
-                startRingingService(context, alarmAction)
-
                 // 新的一天：清空昨日确认记录，轮次从 1 重新计数
-                repository.updatePhaseToRinging()
-
                 val alarm = repository.findAlarm(alarmId)
                 if (alarm != null) {
+                    startRingingService(context, alarmAction, alarm.isPersonal)
+                    if (!alarm.isPersonal) repository.updatePhaseToRinging()
                     // 联机：上报叫醒事件并采用服务端统一会话号——
                     // 两台手机同刻触发时共享同一会话号，确认互认（否则各响各的）
-                    repository.postRingEventToServer(alarmId, alarm.time)
+                    if (!alarm.isPersonal) repository.postRingEventToServer(alarmId, alarm.time)
 
                     if (alarm.enabled) {
                         val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
@@ -143,13 +141,14 @@ class AlarmReceiver : BroadcastReceiver() {
 
     private fun startRingingService(
         context: Context,
-        alarmAction: String?
+        alarmAction: String?,
+        personal: Boolean = false
     ) {
         val serviceIntent = Intent(
             context,
             RingingService::class.java
         ).apply {
-            action = RingingService.ACTION_START
+            action = if (personal) RingingService.ACTION_START_PERSONAL else RingingService.ACTION_START
         }
 
         try {

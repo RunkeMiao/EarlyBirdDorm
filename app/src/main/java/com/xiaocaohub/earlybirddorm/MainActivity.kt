@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -63,6 +64,11 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,6 +137,9 @@ private val WheelHighlightShape = RoundedCornerShape(14.dp)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 启用沉浸式 Edge-to-Edge 边缘到边缘显示
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+
         // 系统原生启动遮罩：初始化（权限门槛 + Room 首包）期间显示应用图标，
         // 内容就绪后由 onInitialized 置位揭幕，避免空白窗与默认值闪现
         val splashScreen = installSplashScreen()
@@ -232,11 +241,21 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         if (!gate || settingsLoaded) onInitialized()
     }
 
-    // 登录门：账号是宿舍身份与确认归属的基础，未登录先登录/注册
+    // 账号登录态与动态弹窗
     val userRepository = remember { UserRepository.getInstance(context) }
     var loggedIn by remember { mutableStateOf(userRepository.currentUserId != null) }
-    if (!loggedIn) {
-        LoginScreen(onLoggedIn = { loggedIn = true })
+    var showAuthDialog by remember { mutableStateOf(false) }
+
+    if (showAuthDialog && !loggedIn) {
+        LoginScreen(
+            onLoggedIn = {
+                loggedIn = true
+                showAuthDialog = false
+            },
+            onClose = {
+                showAuthDialog = false
+            }
+        )
         return
     }
 
@@ -260,10 +279,10 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
     }
     val confirmed = remember(settings.confirmedIdsCsv) { parseStringCsv(settings.confirmedIdsCsv) }
 
-    // 成员视图：真实宿舍成员优先，未入宿舍回落演示成员
+    // 成员视图：真实宿舍成员优先，未入宿舍为空
     val memberUserId = userRepository.currentUserId.orEmpty()
-    val myDorm by remember(memberUserId) {
-        if (memberUserId.isNotEmpty()) {
+    val myDorm by remember(memberUserId, loggedIn) {
+        if (memberUserId.isNotEmpty() && loggedIn) {
             userRepository.myDormFlow(memberUserId)
         } else {
             kotlinx.coroutines.flow.flowOf(null)
@@ -277,16 +296,27 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
             kotlinx.coroutines.flow.flowOf(emptyList())
         }
     }.collectAsState(initial = emptyList())
+    val visibleAlarms = remember(alarms, loggedIn, myDorm) {
+        if (!loggedIn || myDorm == null) alarms.filter { it.isPersonal }
+        else alarms
+    }
     val memberViews = remember(myDorm, dormMembers, memberUserId) {
         val dorm = myDorm
         if (dorm != null && dormMembers.isNotEmpty()) {
             dormMembers.map {
-                MemberView(it.userId, it.nickname, it.userId == memberUserId, simulated = false)
+                MemberView(it.userId, it.nickname, it.userId == memberUserId)
             }
         } else {
-            DemoMembers.map {
-                MemberView(it.id.toString(), it.name, it.id == 0, simulated = true)
-            }
+            emptyList()
+        }
+    }
+
+    val isOwner = remember(myDorm, dormMembers, memberUserId) {
+        val dorm = myDorm
+        if (dorm != null) {
+            dorm.ownerId == memberUserId || dormMembers.firstOrNull { it.userId == memberUserId }?.isOwner == true
+        } else {
+            true
         }
     }
     val phase = remember(settings.phase) {
@@ -303,16 +333,9 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
     val onConfirmMember = remember(viewModel, context) {
         { id: String -> viewModel.confirmMember(id, context) }
     }
-    val onAlarmAdd = remember(viewModel, context) {
-        { time: String, days: Set<Int>, label: String, enabled: Boolean ->
-            viewModel.addAlarm(time, days, label, enabled, context)
-        }
-    }
-    val onAlarmUpdate = remember(viewModel, context) {
-        { id: Long, time: String, days: Set<Int>, label: String, enabled: Boolean ->
-            viewModel.updateAlarm(id, time, days, label, enabled, context)
-        }
-    }
+    val personalMode = !loggedIn || myDorm == null
+    val onAlarmAdd = remember(viewModel, context, personalMode) { { time: String, days: Set<Int>, label: String, enabled: Boolean -> viewModel.addAlarm(time, days, label, enabled, context, personalMode) } }
+    val onAlarmUpdate = remember(viewModel, context) { { id: Long, time: String, days: Set<Int>, label: String, enabled: Boolean, personal: Boolean -> viewModel.updateAlarm(id, time, days, label, enabled, context, personal) } }
     val onAlarmToggle = remember(viewModel, context) {
         { id: Long, enabled: Boolean ->
             viewModel.toggleAlarm(id, enabled, context)
@@ -373,9 +396,13 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
             }
         }
     }
-    Scaffold(containerColor = Color.Transparent, bottomBar = {
-        AppBottomBar(pagerState = pagerState, navigateTo = navigateTo)
-    }) { pad ->
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets.statusBars,
+        bottomBar = {
+            AppBottomBar(pagerState = pagerState, navigateTo = navigateTo)
+        }
+    ) { pad ->
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
@@ -390,22 +417,38 @@ private fun EarlyBirdApp(onInitialized: () -> Unit) {
         ) { pageIndex ->
             when (AppPage.entries[pageIndex]) {
                 AppPage.HOME -> HomePage(
-                    Modifier.padding(pad), displayAlarmTime, displayAlarmEnabled, memberViews,
-                    confirmed, phase, settings.round, settings.statusMessage,
-                    onStart, onConfirmMember, onReset, onAlarmTest, onOpenAlarm
+                    modifier = Modifier.padding(pad),
+                    alarmTime = displayAlarmTime,
+                    alarmEnabled = displayAlarmEnabled,
+                    isInDorm = myDorm != null,
+                    members = memberViews,
+                    confirmedIds = confirmed,
+                    phase = phase,
+                    round = settings.round,
+                    statusMessage = settings.statusMessage,
+                    onConfirmMember = onConfirmMember,
+                    onOpenAlarm = onOpenAlarm,
+                    onRequestDorm = {
+                        if (!loggedIn) showAuthDialog = true
+                        else scope.launch { pagerState.animateScrollToPage(AppPage.DORM.ordinal) }
+                    }
                 )
                 AppPage.ALARM -> AlarmPage(
-                    Modifier.padding(pad), alarms,
+                    Modifier.padding(pad), visibleAlarms,
+                    canManagePersonal = !loggedIn || myDorm == null,
+                    isOwner = !loggedIn || myDorm == null || isOwner,
                     exactAlarmGranted = exactAlarmGranted,
                     notificationGranted = notificationGranted,
                     onOpenExactAlarmSettings = { AlarmScheduler.openExactAlarmSettings(context) },
                     onAdd = onAlarmAdd,
                     onUpdate = onAlarmUpdate,
                     onToggle = onAlarmToggle,
-                    onDelete = onAlarmDelete
+                    onDelete = onAlarmDelete,
                 )
                 AppPage.DORM -> DormPage(
-                    Modifier.padding(pad),
+                    modifier = Modifier.padding(pad),
+                    loggedIn = loggedIn,
+                    onRequestLogin = { showAuthDialog = true },
                     onLoggedOut = {
                         userRepository.logout()
                         loggedIn = false
@@ -430,9 +473,16 @@ private fun AppBottomBar(pagerState: PagerState, navigateTo: (AppPage) -> Unit) 
         AppPage.DORM to (Icons.Rounded.Groups to "宿舍")
     )
 
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().height(76.dp).background(CardSurface)
+    Surface(
+        color = CardSurface,
+        modifier = Modifier.fillMaxWidth()
     ) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(76.dp)
+        ) {
         val pageCount = items.size
         val slotWidth = maxWidth / pageCount
         val gestureInset = 10.dp
@@ -470,6 +520,11 @@ private fun AppBottomBar(pagerState: PagerState, navigateTo: (AppPage) -> Unit) 
                                 // 不要涟漪：与滑动高亮叠在一起显得杂乱
                                 indication = null
                             ) { navigateTo(page) }
+                            .semantics {
+                                contentDescription = pair.second
+                                selected = index == selectedPage
+                                role = Role.Tab
+                            }
                             .padding(top = 4.dp),
                     ) {
                         // 图标盒与胶囊同高，保证图标落在胶囊正中
@@ -497,22 +552,31 @@ private fun AppBottomBar(pagerState: PagerState, navigateTo: (AppPage) -> Unit) 
         }
     }
 }
+}
 
 @Composable
 private fun HomePage(
-    modifier: Modifier, alarmTime: String, alarmEnabled: Boolean, members: List<MemberView>,
-    confirmedIds: Set<String>, phase: AlarmPhase, round: Int, statusMessage: String, onStart: () -> Unit,
-    onConfirmMember: (String) -> Unit, onReset: () -> Unit,
-    onAlarmTest: () -> Unit, onOpenAlarm: () -> Unit
+    modifier: Modifier,
+    alarmTime: String,
+    alarmEnabled: Boolean,
+    isInDorm: Boolean,
+    members: List<MemberView>,
+    confirmedIds: Set<String>,
+    phase: AlarmPhase,
+    round: Int,
+    statusMessage: String,
+    onConfirmMember: (String) -> Unit,
+    onOpenAlarm: () -> Unit,
+    onRequestDorm: () -> Unit
 ) {
-    val selfId = members.firstOrNull { it.isMe }?.id
-    // 只统计当前成员集合内的确认（演示残留/成员变更不会把进度算成 >100%）
+    val selfId = members.firstOrNull { it.isMe }?.id ?: "me"
     val matched = confirmedIds.count { id -> members.any { it.id == id } }
     val progress = if (members.isEmpty()) 0f else (matched.toFloat() / members.size).coerceIn(0f, 1f)
     val hour = alarmTime.substringBefore(":").toIntOrNull() ?: 7
     val amPm = if (hour < 12) "AM" else "PM"
+
     LazyColumn(
-        modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -538,11 +602,13 @@ private fun HomePage(
                             Icon(Icons.Rounded.Alarm, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(20.dp))
                         }
                         Column {
-                            Text("宿舍晨间闹钟", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (isInDorm) "宿舍晨间闹钟" else "个人晨间闹钟", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text(if (alarmEnabled) "每天准时叫醒" else "闹钟暂未开启", color = Color.White.copy(.6f), fontSize = 11.sp)
                         }
                     }
-                    LabelPill(when (phase) { AlarmPhase.IDLE -> "准备中"; AlarmPhase.RINGING -> "正在响铃"; AlarmPhase.RESOLVED -> "全员起床" }, phase == AlarmPhase.RESOLVED)
+                    if (isInDorm) {
+                        LabelPill(when (phase) { AlarmPhase.IDLE -> "准备中"; AlarmPhase.RINGING -> "正在响铃"; AlarmPhase.RESOLVED -> "全员起床" }, phase == AlarmPhase.RESOLVED)
+                    }
                 }
                 Row(
                     Modifier.clip(DayCellShape).clickable(onClick = onOpenAlarm).padding(vertical = 4.dp, horizontal = 2.dp),
@@ -552,75 +618,85 @@ private fun HomePage(
                     Text(amPm, color = Color.White.copy(.55f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 11.dp))
                     Icon(Icons.Rounded.ArrowForward, contentDescription = "打开闹钟设置", tint = Color.White.copy(.55f), modifier = Modifier.padding(bottom = 13.dp).size(16.dp))
                 }
-                HorizontalDivider(color = Color.White.copy(.14f))
-                if (phase == AlarmPhase.RINGING) {
-                    Text("第 $round 轮 · $statusMessage", color = Color.White.copy(.78f), fontSize = 12.sp, lineHeight = 17.sp)
-                } else if (statusMessage.isNotBlank()) {
-                    Text(statusMessage, color = Color.White.copy(.78f), fontSize = 12.sp, lineHeight = 17.sp)
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("全员起床进度", color = Color.White.copy(.78f), fontSize = 13.sp)
-                    Text("$matched / ${members.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = Color(0xFFFFA47D), trackColor = Color.White.copy(.17f))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+
+                if (isInDorm) {
+                    HorizontalDivider(color = Color.White.copy(.14f))
+                    if (phase == AlarmPhase.RINGING) {
+                        Text("第 $round 轮 · $statusMessage", color = Color.White.copy(.78f), fontSize = 12.sp, lineHeight = 17.sp)
+                    } else if (statusMessage.isNotBlank()) {
+                        Text(statusMessage, color = Color.White.copy(.78f), fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("全员起床进度", color = Color.White.copy(.78f), fontSize = 13.sp)
+                        Text("$matched / ${members.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = Color(0xFFFFA47D), trackColor = Color.White.copy(.17f))
+                    if (phase == AlarmPhase.RINGING) {
+                        Button(
+                            onClick = { onConfirmMember(selfId) },
+                            enabled = selfId !in confirmedIds,
+                            modifier = Modifier.fillMaxWidth().height(51.dp),
+                            shape = ButtonShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, disabledContainerColor = Color.White.copy(.13f))
+                        ) {
+                            Icon(Icons.Rounded.Check, "我已起床", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(if (selfId in confirmedIds) "你已打卡起床" else "我已起床", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (phase == AlarmPhase.RINGING) {
+                    HorizontalDivider(color = Color.White.copy(.14f))
                     Button(
-                        onClick = onStart, enabled = phase != AlarmPhase.RINGING,
-                        modifier = Modifier.weight(1f).height(51.dp),
+                        onClick = { onConfirmMember(selfId) },
+                        modifier = Modifier.fillMaxWidth().height(51.dp),
                         shape = ButtonShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, disabledContainerColor = Color.White.copy(.13f))
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
                     ) {
-                        Icon(if (phase == AlarmPhase.RESOLVED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Check, "我已起床", modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(7.dp))
-                        Text(when (phase) { AlarmPhase.IDLE -> "开始叫醒测试"; AlarmPhase.RINGING -> "响铃进行中"; AlarmPhase.RESOLVED -> "再来一轮" }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    OutlinedButton(
-                        onClick = { selfId?.let(onConfirmMember) },
-                        enabled = phase == AlarmPhase.RINGING && selfId != null && selfId !in confirmedIds,
-                        modifier = Modifier.size(51.dp), shape = ButtonShape, contentPadding = PaddingValues(0.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(.24f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Rounded.Check, "我已起床")
+                        Text("我已起床（停铃）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
-        item(contentType = "progressHeader") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("今天的室友", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("$matched 人已确认 · ${members.size - matched} 人待起床", color = Muted, fontSize = 12.sp)
+
+        if (isInDorm) {
+            item(contentType = "progressHeader") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("今天的室友", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text("$matched 人已确认 · ${members.size - matched} 人待起床", color = Muted, fontSize = 12.sp)
+                    }
+                    Text("${(progress * 100).toInt()}%", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
-                Text("${(progress * 100).toInt()}%", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
-        }
-        items(members, key = { it.id }, contentType = { "member" }) { member ->
-            MemberRow(
-                member = member,
-                isConfirmed = member.id in confirmedIds,
-                phase = phase,
-                onConfirmMember = onConfirmMember
-            )
-        }
-        item(contentType = "demo") {
-            Row(
-                Modifier.fillMaxWidth().background(AccentPale, DemoCardShape).clickable(onClick = onAlarmTest).padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(Icons.Rounded.Science, null, tint = Accent)
-                Column(Modifier.weight(1f)) {
-                    Text("开发者测试", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Text("单机演示 · 室友状态尚未联网同步", color = Muted, fontSize = 11.sp)
+            items(members, key = { it.id }, contentType = { "member" }) { member ->
+                MemberRow(
+                    member = member,
+                    isConfirmed = member.id in confirmedIds,
+                    phase = phase,
+                    onConfirmMember = onConfirmMember
+                )
+            }
+        } else {
+        item(contentType = "promoCard") {
+                Row(
+                    Modifier.fillMaxWidth().background(AccentPale, RowCardShape).clickable(onClick = onRequestDorm).padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(Modifier.size(44.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Groups, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("解锁【宿舍连坐叫醒】", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
+                        Text("加入或创建宿舍后，可与舍友共享闹钟。一人到点响铃，全员连坐清醒！", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                    Icon(Icons.Rounded.ArrowForward, null, tint = Accent, modifier = Modifier.size(18.dp))
                 }
-                Icon(Icons.Rounded.ArrowForward, null, tint = Accent, modifier = Modifier.size(18.dp))
             }
         }
         item(contentType = "footer") {
-            Column {
-                TextButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("重置测试", color = Muted) }
-                Text("连坐规则：所有成员确认后闹钟才会解除；未全员确认时，每分钟自动再响。", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 3.dp))
-            }
+            Text("连坐规则：所有成员确认后闹钟才会解除；未全员确认时，每分钟自动再响。", color = Muted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 3.dp))
         }
     }
 }
@@ -651,10 +727,10 @@ private fun MemberRow(
             )
         }
         if (!member.isMe && phase == AlarmPhase.RINGING && !isConfirmed) {
-            // 真实成员在各自手机确认（联机同步）；代确认用于单机测试
+            // 替其他舍友代确认清醒
             TextButton(onClick = { onConfirmMember(member.id) }, contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text(
-                    if (member.simulated) "模拟确认" else "代确认",
+                    "代确认",
                     color = Accent,
                     fontSize = 12.sp
                 )
@@ -669,14 +745,17 @@ private fun MemberRow(
 private fun AlarmPage(
     modifier: Modifier,
     alarms: List<AlarmEntity>,
+    canManagePersonal: Boolean,
+    isOwner: Boolean,
     exactAlarmGranted: Boolean,
     notificationGranted: Boolean,
     onOpenExactAlarmSettings: () -> Unit,
     onAdd: (String, Set<Int>, String, Boolean) -> Unit,
-    onUpdate: (Long, String, Set<Int>, String, Boolean) -> Unit,
+    onUpdate: (Long, String, Set<Int>, String, Boolean, Boolean) -> Unit,
     onToggle: (Long, Boolean) -> Unit,
-    onDelete: (Long) -> Unit
+    onDelete: (Long) -> Unit,
 ) {
+    val context = LocalContext.current
     // null=列表视图；非 null=编辑器（alarm 为 null 时表示新建）
     var editing by remember { mutableStateOf<AlarmEntity?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -691,12 +770,12 @@ private fun AlarmPage(
             modifier = modifier,
             alarm = editing,
             onCancel = { creating = false; editing = null },
-            onSave = { time, days, label, enabled ->
+                    onSave = { time, days, label, enabled ->
                 val target = editing
                 if (target == null) {
                     onAdd(time, days, label, enabled)
                 } else {
-                    onUpdate(target.id, time, days, label, enabled)
+                    onUpdate(target.id, time, days, label, enabled, target.isPersonal)
                 }
                 creating = false
                 editing = null
@@ -705,7 +784,7 @@ private fun AlarmPage(
                 onDelete(id)
                 creating = false
                 editing = null
-            }
+            },
         )
         return
     }
@@ -715,7 +794,16 @@ private fun AlarmPage(
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item(contentType = "heading") { PageHeading("闹钟", "给整个宿舍一个准时的早晨。") }
+        item(contentType = "heading") {
+            PageHeading(
+                "闹钟",
+                when {
+                    canManagePersonal -> "本机个人闹钟，不会同步到宿舍。"
+                    alarms.any { it.isPersonal } -> "管理宿舍共享闹钟，也可查看本机个人闹钟。"
+                    else -> "管理宿舍共享的起床时间与重复日期。"
+                }
+            )
+        }
         if (!exactAlarmGranted || !notificationGranted) {
             item(contentType = "permissionWarn") {
                 Column(
@@ -738,21 +826,35 @@ private fun AlarmPage(
         items(alarms, key = { it.id }, contentType = { "alarm" }) { alarm ->
             AlarmRow(
                 alarm = alarm,
-                onToggle = { onToggle(alarm.id, it) },
-                onClick = { editing = alarm }
+                onToggle = { enabled ->
+                    if (alarm.isPersonal || isOwner) {
+                        onToggle(alarm.id, enabled)
+                    } else {
+                        android.widget.Toast.makeText(context, "只有房主（管理端）可以操作闹钟", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onClick = {
+                    if (alarm.isPersonal || isOwner) {
+                        editing = alarm
+                    } else {
+                        android.widget.Toast.makeText(context, "只有房主（管理端）可以编辑闹钟", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             )
         }
-        item(contentType = "addAlarm") {
-            Row(
-                Modifier.fillMaxWidth().background(CardSurface, RowCardShape)
-                    .clickable { creating = true }.padding(17.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(Modifier.size(28.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
-                    Text("+", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        if (isOwner || canManagePersonal) {
+            item(contentType = "addAlarm") {
+                Row(
+                    Modifier.fillMaxWidth().background(CardSurface, RowCardShape)
+                        .clickable { creating = true }.padding(17.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(Modifier.size(28.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
+                        Text("+", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("添加闹钟", fontWeight = FontWeight.SemiBold, color = Accent)
                 }
-                Text("添加闹钟", fontWeight = FontWeight.SemiBold, color = Accent)
             }
         }
         item(contentType = "footer") {
@@ -1068,18 +1170,29 @@ private fun TimeWheel(selected: Int, range: Int, modifier: Modifier = Modifier, 
 }
 
 @Composable
-private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
+private fun DormPage(
+    modifier: Modifier,
+    loggedIn: Boolean,
+    onRequestLogin: () -> Unit,
+    onLoggedOut: () -> Unit
+) {
     val context = LocalContext.current
     val userRepository = remember { UserRepository.getInstance(context) }
     val scope = rememberCoroutineScope()
     val userId = userRepository.currentUserId.orEmpty()
 
     var user by remember { mutableStateOf<UserEntity?>(null) }
-    LaunchedEffect(userId) { user = userRepository.currentUser() }
+    LaunchedEffect(userId, loggedIn) {
+        if (loggedIn) {
+            user = userRepository.currentUser()
+        } else {
+            user = null
+        }
+    }
 
     // 订阅本地表：接入后端后由同步层写入同一套表，UI 零改动
-    val myDorm by remember(userId) {
-        if (userId.isNotEmpty()) {
+    val myDorm by remember(userId, loggedIn) {
+        if (userId.isNotEmpty() && loggedIn) {
             userRepository.myDormFlow(userId)
         } else {
             kotlinx.coroutines.flow.flowOf(null)
@@ -1099,7 +1212,7 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
-        modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -1113,120 +1226,145 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(Modifier.size(43.dp).background(AvatarTints[0], CircleShape), contentAlignment = Alignment.Center) {
-                    Text((user?.nickname ?: "?").take(1), color = Forest, fontWeight = FontWeight.Bold)
+                    Text(if (loggedIn) (user?.nickname ?: "?").take(1) else "?", color = Forest, fontWeight = FontWeight.Bold)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(user?.nickname ?: "未登录", fontWeight = FontWeight.SemiBold)
-                    Text("@${user?.username ?: ""}", color = Muted, fontSize = 11.sp)
+                    Text(if (loggedIn) (user?.nickname ?: "已登录") else "体验用户（未登录）", fontWeight = FontWeight.SemiBold)
+                    Text(if (loggedIn) "@${user?.username ?: ""}" else "登录后即可与舍友联机连坐", color = Muted, fontSize = 11.sp)
                 }
-                TextButton(onClick = {
-                    userRepository.logout()
-                    onLoggedOut()
-                }) {
-                    Text("退出登录", color = Muted, fontSize = 12.sp)
+                if (loggedIn) {
+                    TextButton(onClick = {
+                        userRepository.logout()
+                        onLoggedOut()
+                    }) {
+                        Text("退出登录", color = Muted, fontSize = 12.sp)
+                    }
+                } else {
+                    Button(
+                        onClick = onRequestLogin,
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("登录 / 注册", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
-        val dorm = myDorm
-        if (dorm == null) {
-            item(contentType = "createDorm") {
+        if (!loggedIn) {
+            item(contentType = "loginPrompt") {
                 Column(
-                    Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text("创建宿舍", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("成为房主，生成邀请码拉舍友一起连坐", color = Color.White.copy(.63f), fontSize = 12.sp)
-                    DormTextField(value = createName, onValueChange = { createName = it }, label = "宿舍名称，如 302 早八宿舍")
-                    DormActionButton(text = "创建宿舍", enabled = createName.isNotBlank()) {
-                        scope.launch {
-                            when (val r = userRepository.createDorm(createName)) {
-                                is ApiResult.Ok -> {
-                                    createName = ""
-                                    message = "宿舍创建成功，把邀请码发给舍友吧"
-                                }
-                                is ApiResult.Err -> message = r.message
-                            }
-                        }
-                    }
-                }
-            }
-            item(contentType = "joinDorm") {
-                Column(
-                    Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("加入宿舍", fontWeight = FontWeight.Bold, color = Ink)
-                    Text("输入舍友分享的 6 位邀请码", color = Muted, fontSize = 12.sp)
-                    DormTextField(value = joinCode, onValueChange = { joinCode = it }, label = "邀请码", dark = false)
-                    DormActionButton(text = "加入宿舍", enabled = joinCode.isNotBlank(), dark = false) {
-                        scope.launch {
-                            when (val r = userRepository.joinDorm(joinCode)) {
-                                is ApiResult.Ok -> {
-                                    joinCode = ""
-                                    message = "已加入「${r.data.name}」"
-                                }
-                                is ApiResult.Err -> message = r.message
-                            }
-                        }
+                    Icon(Icons.Rounded.Groups, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(32.dp))
+                    Text("解锁宿舍联机功能", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("登录后可以与舍友建立专属宿舍、共享闹钟配置、实时进行清醒确认。", color = Color.White.copy(.78f), fontSize = 13.sp, lineHeight = 18.sp)
+                    Button(
+                        onClick = onRequestLogin,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = ButtonShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
+                    ) {
+                        Text("登录 / 注册账号", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         } else {
-            item(contentType = "dormCard") {
-                Column(
-                    Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(17.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Hotel, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(25.dp))
-                        LabelPill("${members.size} 位成员", true)
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("我的宿舍", color = Color.White.copy(.63f), fontSize = 12.sp)
-                        Text(dorm.name, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                    }
-                    HorizontalDivider(color = Color.White.copy(.14f))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("邀请码", color = Color.White.copy(.6f), fontSize = 11.sp)
-                            Text(dorm.inviteCode, color = Color(0xFFFFB28D), fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        }
-                        TextButton(onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(
-                                android.content.ClipData.newPlainText("邀请码", dorm.inviteCode)
-                            )
-                            android.widget.Toast.makeText(context, "邀请码已复制", android.widget.Toast.LENGTH_SHORT).show()
-                        }) {
-                            Text("复制", color = Color.White, fontWeight = FontWeight.SemiBold)
+            val dorm = myDorm
+            if (dorm == null) {
+                item(contentType = "createDorm") {
+                    Column(
+                        Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("创建宿舍", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("成为房主，生成邀请码拉舍友一起连坐", color = Color.White.copy(.63f), fontSize = 12.sp)
+                        DormTextField(value = createName, onValueChange = { createName = it }, label = "宿舍名称，如 302 早八宿舍")
+                        DormActionButton(text = "创建宿舍", enabled = createName.isNotBlank()) {
+                            scope.launch {
+                                when (val r = userRepository.createDorm(createName)) {
+                                    is ApiResult.Ok -> {
+                                        createName = ""
+                                        message = "宿舍创建成功，把邀请码发给舍友吧"
+                                    }
+                                    is ApiResult.Err -> message = r.message
+                                }
+                            }
                         }
                     }
                 }
-            }
-            item(contentType = "heading") { PageHeading("成员名单", "一起承担早起挑战。") }
-            items(members, key = { it.userId }, contentType = { "member" }) { member ->
-                DormMemberRow(member, myUserId = userId)
-            }
-            item(contentType = "leave") {
-                TextButton(onClick = {
-                    scope.launch {
-                        when (val r = userRepository.leaveDorm(dorm.id)) {
-                            is ApiResult.Ok -> message = "已退出宿舍"
-                            is ApiResult.Err -> message = r.message
+                item(contentType = "joinDorm") {
+                    Column(
+                        Modifier.fillMaxWidth().background(CardSurface, RowCardShape).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("加入宿舍", fontWeight = FontWeight.Bold, color = Ink)
+                        Text("输入舍友分享的 6 位邀请码", color = Muted, fontSize = 12.sp)
+                        DormTextField(value = joinCode, onValueChange = { joinCode = it }, label = "邀请码", dark = false)
+                        DormActionButton(text = "加入宿舍", enabled = joinCode.isNotBlank(), dark = false) {
+                            scope.launch {
+                                when (val r = userRepository.joinDorm(joinCode)) {
+                                    is ApiResult.Ok -> {
+                                        joinCode = ""
+                                        message = "已加入「${r.data.name}」"
+                                    }
+                                    is ApiResult.Err -> message = r.message
+                                }
+                            }
                         }
                     }
-                }) {
-                    Text("退出宿舍", color = Liquid.AccentDeep, fontWeight = FontWeight.SemiBold)
                 }
-            }
-            item(contentType = "footer") {
-                Text(
-                    "响铃确认当前为单机演示（我 + 3 位模拟室友）；接入后端后由真实成员在各自手机上确认。",
-                    color = Muted,
-                    fontSize = 12.sp
-                )
+            } else {
+                item(contentType = "dormCard") {
+                    Column(
+                        Modifier.fillMaxWidth().background(Forest, AlarmCardShape).padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(17.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Hotel, null, tint = Color(0xFFFFB28D), modifier = Modifier.size(25.dp))
+                            LabelPill("${members.size} 位成员", true)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("我的宿舍", color = Color.White.copy(.63f), fontSize = 12.sp)
+                            Text(dorm.name, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                        }
+                        HorizontalDivider(color = Color.White.copy(.14f))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text("邀请码", color = Color.White.copy(.6f), fontSize = 11.sp)
+                                Text(dorm.inviteCode, color = Color(0xFFFFB28D), fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                            }
+                            TextButton(onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                    as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("邀请码", dorm.inviteCode)
+                                )
+                                android.widget.Toast.makeText(context, "邀请码已复制", android.widget.Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("复制", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                item(contentType = "heading") { PageHeading("成员名单", "一起承担早起挑战。") }
+                items(members, key = { it.userId }, contentType = { "member" }) { member ->
+                    DormMemberRow(member, myUserId = userId)
+                }
+                item(contentType = "leave") {
+                    TextButton(onClick = {
+                        scope.launch {
+                            when (val r = userRepository.leaveDorm(dorm.id)) {
+                                is ApiResult.Ok -> message = "已退出宿舍"
+                                is ApiResult.Err -> message = r.message
+                            }
+                        }
+                    }) {
+                        Text("退出宿舍", color = Liquid.AccentDeep, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
 
@@ -1236,10 +1374,6 @@ private fun DormPage(modifier: Modifier, onLoggedOut: () -> Unit) {
             }
         }
 
-        // 联机（后端测试）：与登录页共用同一张设置卡（未登录也能改地址）
-        item(contentType = "syncCard") {
-            SyncSettingsCard()
-        }
     }
 }
 

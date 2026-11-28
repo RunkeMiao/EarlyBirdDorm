@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   早八连坐 · Spring Boot 服务端（Java 25）
-  构建：mvn -q package        运行：java -jar target/earlybird-server.jar
+  构建：mvn -q package        运行：java -jar target/earlybird-server-1.0.0.jar
   与旧版 server/server.js 的 API 契约完全一致，客户端无需改动。
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -31,7 +31,7 @@
         <!-- 接口层：REST -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
         <!-- 认证层：Spring Security + JWT -->
         <dependency>
@@ -69,6 +69,14 @@
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
             <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
         </dependency>
         <!-- 参数校验 -->
         <dependency>

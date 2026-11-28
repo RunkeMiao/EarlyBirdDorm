@@ -3,6 +3,7 @@ package com.xiaocaohub.earlybirddorm
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -202,6 +203,7 @@ class RemoteApi(
         alarms.forEach { a ->
             arr.put(
                 JSONObject()
+                    .put("uuid", a.uuid)
                     .put("time", a.time)
                     .put("repeatDaysCsv", a.repeatDaysCsv)
                     .put("enabled", a.enabled)
@@ -226,6 +228,7 @@ class RemoteApi(
                         val o = arr.getJSONObject(i)
                         list.add(
                             AlarmEntity(
+                                uuid = o.optString("uuid", java.util.UUID.randomUUID().toString()),
                                 time = o.optString("time", "07:00"),
                                 repeatDaysCsv = o.optString("repeatDaysCsv", "1,2,3,4,5"),
                                 enabled = o.optBoolean("enabled", true),
@@ -312,19 +315,21 @@ class RemoteApi(
     }
 
     private suspend fun cacheMembers(dormId: String, arr: org.json.JSONArray) {
-        val dao = db.dormDao()
-        dao.removeAllMembers(dormId)
-        for (i in 0 until arr.length()) {
-            val m = arr.getJSONObject(i)
-            dao.insertMember(
-                DormMemberEntity(
-                    dormId = dormId,
-                    userId = m.getString("userId"),
-                    nickname = m.optString("nickname", ""),
-                    isOwner = m.optBoolean("isOwner", false),
-                    joinedAt = m.optLong("joinedAt", 0L)
+        db.withTransaction {
+            val dao = db.dormDao()
+            dao.removeAllMembers(dormId)
+            for (i in 0 until arr.length()) {
+                val m = arr.getJSONObject(i)
+                dao.insertMember(
+                    DormMemberEntity(
+                        dormId = dormId,
+                        userId = m.getString("userId"),
+                        nickname = m.optString("nickname", ""),
+                        isOwner = m.optBoolean("isOwner", false),
+                        joinedAt = m.optLong("joinedAt", 0L)
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -343,19 +348,4 @@ class RemoteApi(
         ownerId = o.optString("ownerId", ""),
         createdAt = o.optLong("createdAt", 0L)
     )
-
-    companion object {
-        // 连通性探测（联机开关用）
-        fun ping(baseUrl: String): Boolean = try {
-            val conn = URL(baseUrl.trimEnd('/') + "/api/health")
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
-            val ok = conn.responseCode in 200..299
-            conn.disconnect()
-            ok
-        } catch (e: Exception) {
-            false
-        }
-    }
 }

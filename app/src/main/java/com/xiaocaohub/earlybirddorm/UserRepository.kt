@@ -14,7 +14,7 @@ class UserRepository private constructor(context: Context) {
     private val db = AppDatabase.getInstance(context)
 
     init {
-        Backend.init(context, db)
+        Backend.init(context)
     }
 
     private val users = db.userDao()

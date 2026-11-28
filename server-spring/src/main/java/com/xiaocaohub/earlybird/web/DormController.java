@@ -53,6 +53,6 @@ public class DormController {
 
     @GetMapping("/dorms/{id}")
     public Dtos.DormResponse get(@PathVariable String id) {
-        return dormService.getDorm(id);
+        return dormService.getDorm(id, currentUserId());
     }
 }

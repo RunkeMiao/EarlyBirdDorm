@@ -1,84 +1,151 @@
 #!/usr/bin/env bash
-# 早八连坐服务端（Spring Boot + MySQL）· Ubuntu 一键部署
-#
-# 用法（在 Ubuntu 虚拟机里，拷入 jar 后）：
-#   sudo bash deploy-ubuntu-spring.sh <earlybird-server-1.0.0.jar 路径>
-#
-# 一条龙：JRE 25 → MySQL（建库 earlybird + 账号 earlybird）→ 部署 jar
-#        → systemd（开机自启/崩溃拉起）→ 放行 8787。
-#
-# 重要：虚拟机网络选【桥接模式】（Bridged），手机才能直连虚拟机 IP。
+# 在 Ubuntu 上部署 Spring 后端，并通过 Nginx 提供 HTTPS。
+# 用法：sudo bash deploy-ubuntu-spring.sh 后端jar路径 域名 管理邮箱
 set -euo pipefail
 
-APP_DIR=/opt/earlybird-server
-PORT=8787
-SERVICE_USER=earlybird
-DB_NAME=earlybird
-DB_USER=earlybird
-DB_PASS='Earlybird123!'
 JAR_SRC="${1:-}"
+DOMAIN="${2:-}"
+CERT_EMAIL="${3:-}"
+APP_DIR=/opt/earlybird-server
+ENV_FILE=/etc/earlybird-server.env
+SERVICE_USER=earlybird
 
-if [ -z "$JAR_SRC" ] || [ ! -f "$JAR_SRC" ]; then
-  echo "用法: sudo bash deploy-ubuntu-spring.sh <earlybird-server-1.0.0.jar 路径>"
-  exit 1
+if [[ $EUID -ne 0 || ! -f "$JAR_SRC" || -z "$DOMAIN" || -z "$CERT_EMAIL" ]]; then
+  echo "用法：sudo bash $0 后端jar路径 域名 管理邮箱" >&2
+  exit 2
 fi
 
-echo "==> 1/6 安装 Java 25 运行时"
-apt-get update -y
-if ! apt-get install -y openjdk-25-jre-headless; then
-  echo "    源里没有 openjdk-25，可改用 Temurin 25："
-  echo "    https://adoptium.net/temurin/releases/?version=25 （解压后把 java 软链到 /usr/bin/java）"
-  exit 1
+echo "请先确认域名 $DOMAIN 的 AAAA 记录指向本服务器，且公网允许访问 TCP 80 和 443 端口。"
+read -r -p "现在继续为 $DOMAIN 配置 HTTPS 吗？[y/N] " answer
+[[ "$answer" == "y" || "$answer" == "Y" ]] || exit 1
+
+apt-get update
+apt-get install -y wget apt-transport-https gpg nginx certbot python3-certbot-nginx
+ADOPTIUM_KEY=/etc/apt/trusted.gpg.d/adoptium.gpg
+ADOPTIUM_FINGERPRINT=3B04D753C9050D9A5D343F39843C48A565F8F04B
+TEMP_ADOPTIUM_DIR="$(mktemp -d)"
+TEMP_ADOPTIUM_KEY="$TEMP_ADOPTIUM_DIR/adoptium.asc"
+if [[ ! -s "$ADOPTIUM_KEY" ]] || ! gpg --show-keys --with-colons "$ADOPTIUM_KEY" 2>/dev/null | grep -qi "$ADOPTIUM_FINGERPRINT"; then
+  if wget -qO "$TEMP_ADOPTIUM_KEY" https://packages.adoptium.net/artifactory/api/gpg/key/public \
+      && gpg --show-keys --with-colons "$TEMP_ADOPTIUM_KEY" 2>/dev/null | grep -qi "$ADOPTIUM_FINGERPRINT"; then
+    gpg --dearmor --yes -o "$ADOPTIUM_KEY" "$TEMP_ADOPTIUM_KEY"
+  else
+    TEMP_GNUPGHOME="$TEMP_ADOPTIUM_DIR/gnupg"
+    mkdir -m 700 "$TEMP_GNUPGHOME"
+    if ! GNUPGHOME="$TEMP_GNUPGHOME" gpg --batch --keyserver hkps://keyserver.ubuntu.com \
+        --recv-keys "$ADOPTIUM_FINGERPRINT"; then
+      rm -rf "$TEMP_ADOPTIUM_DIR"
+      echo "下载 Eclipse Temurin 官方公钥失败，请检查服务器网络后重试。" >&2
+      exit 1
+    fi
+    GNUPGHOME="$TEMP_GNUPGHOME" gpg --export "$ADOPTIUM_FINGERPRINT" > "$TEMP_ADOPTIUM_DIR/adoptium.gpg"
+    if ! gpg --show-keys --with-colons "$TEMP_ADOPTIUM_DIR/adoptium.gpg" 2>/dev/null | grep -qi "$ADOPTIUM_FINGERPRINT"; then
+      rm -rf "$TEMP_ADOPTIUM_DIR"
+      echo "下载到的 Eclipse Temurin 公钥指纹不匹配，已停止安装。" >&2
+      exit 1
+    fi
+    install -m 0644 "$TEMP_ADOPTIUM_DIR/adoptium.gpg" "$ADOPTIUM_KEY"
+  fi
+fi
+rm -rf "$TEMP_ADOPTIUM_DIR"
+echo "deb https://packages.adoptium.net/artifactory/deb $(awk -F= '/^VERSION_CODENAME/{print $2}' /etc/os-release) main" \
+  > /etc/apt/sources.list.d/adoptium.list
+apt-get update
+apt-get install -y temurin-25-jre
+if command -v ufw >/dev/null 2>&1; then
+  ufw allow 80/tcp
+  ufw allow 443/tcp
 fi
 
-echo "==> 2/6 安装 MySQL 并建库建账号"
-apt-get install -y mysql-server
-# root 认证方式因发行版而异：优先免密 root，其次 debian-sys-maint 维护凭据
-if mysql -u root -e "SELECT 1" >/dev/null 2>&1; then
-  MYSQL_CMD=(mysql -u root)
-elif [ -f /etc/mysql/debian.cnf ]; then
-  MYSQL_CMD=(mysql --defaults-file=/etc/mysql/debian.cnf)
-else
-  echo "    无法免密连接 MySQL，请用 root 手动执行脚本末尾的 SQL"
-  exit 1
+DB_PASSWORD="$(openssl rand -hex 32)"
+JWT_SECRET="$(openssl rand -hex 48)"
+systemctl enable --now mysql
+
+run_mysql_as_root() {
+  if [[ -n "${MYSQL_ROOT_PASSWORD:-}" ]]; then
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$@"
+  else
+    mysql -u root "$@"
+  fi
+}
+
+if ! run_mysql_as_root -e "SELECT 1" >/dev/null 2>&1; then
+  read -r -s -p "请输入现有 MySQL root 密码：" MYSQL_ROOT_PASSWORD
+  echo
+  if ! run_mysql_as_root -e "SELECT 1" >/dev/null 2>&1; then
+    echo "无法登录 MySQL root。请确认密码或检查 MySQL 的管理员登录方式。" >&2
+    exit 1
+  fi
 fi
-"${MYSQL_CMD[@]}" <<SQL
-CREATE DATABASE IF NOT EXISTS ${DB_NAME} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
-ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
-GRANT ALL PRIVILEGES ON ${DB_NAME}.* TO '${DB_USER}'@'localhost';
+
+run_mysql_as_root <<SQL
+CREATE DATABASE IF NOT EXISTS earlybird CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER IF NOT EXISTS 'earlybird'@'localhost' IDENTIFIED BY '${DB_PASSWORD}';
+ALTER USER 'earlybird'@'localhost' IDENTIFIED BY '${DB_PASSWORD}';
+GRANT ALL PRIVILEGES ON earlybird.* TO 'earlybird'@'localhost';
 FLUSH PRIVILEGES;
 SQL
-echo "    数据库 ${DB_NAME} / 账号 ${DB_USER} 就绪"
 
-echo "==> 3/6 部署到 $APP_DIR"
-mkdir -p "$APP_DIR"
-cp "$JAR_SRC" "$APP_DIR/earlybird-server.jar"
-
-echo "==> 4/6 创建专用运行用户 $SERVICE_USER"
-if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$APP_DIR" 2>/dev/null || {
   useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
-fi
-chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$APP_DIR"
+}
+install -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0644 "$JAR_SRC" "$APP_DIR/earlybird-server.jar"
+cat > "$ENV_FILE" <<EOF
+DB_URL=jdbc:mysql://127.0.0.1:3306/earlybird?serverTimezone=UTC
+DB_USERNAME=earlybird
+DB_PASSWORD=$DB_PASSWORD
+JWT_SECRET=$JWT_SECRET
+JWT_EXPIRY_DAYS=7
+EOF
+chmod 600 "$ENV_FILE"
 
-echo "==> 5/6 安装 systemd 服务（开机自启 + 崩溃自动拉起）"
-cp "$(dirname "$0")/earlybird-server.service" /etc/systemd/system/earlybird-server.service
+install -m 0644 "$(dirname "$0")/earlybird-server.service" /etc/systemd/system/earlybird-server.service
 systemctl daemon-reload
 systemctl enable --now earlybird-server
 
-echo "==> 6/6 放行防火墙端口 $PORT"
-if command -v ufw >/dev/null 2>&1; then
-  ufw allow "$PORT"/tcp >/dev/null 2>&1 || true
-fi
+cat > /etc/nginx/sites-available/earlybird <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $DOMAIN;
+    location / { proxy_pass http://127.0.0.1:8787; }
+}
+EOF
+ln -sfn /etc/nginx/sites-available/earlybird /etc/nginx/sites-enabled/earlybird
+nginx -t
+systemctl reload nginx
+certbot --nginx -d "$DOMAIN" --agree-tos --email "$CERT_EMAIL" --redirect --non-interactive
 
-sleep 3
-systemctl --no-pager status earlybird-server --lines=0 || true
-IP="$(hostname -I | awk '{print $1}')"
-echo ""
-echo "=================================================="
-echo "  服务地址:  http://$IP:$PORT"
-echo "  手机 App「宿舍 → 联机」填上面地址（契约与旧版一致，客户端零改动）"
-echo "  健康检查:  curl http://$IP:$PORT/api/health"
-echo "  应用日志:  journalctl -u earlybird-server -f"
-echo "  数据库:    mysql -u ${DB_USER} -p${DB_PASS} ${DB_NAME}"
-echo "=================================================="
+cat > /etc/nginx/sites-available/earlybird <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $DOMAIN;
+    return 301 https://\$host\$request_uri;
+}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name $DOMAIN;
+    ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+EOF
+nginx -t
+systemctl reload nginx
+
+echo "部署完成。请在 Android 应用的服务器地址中填写：https://$DOMAIN"
+echo "健康检查：curl -6 -fsS https://$DOMAIN/api/health"
+echo "查看日志：journalctl -u earlybird-server -f"

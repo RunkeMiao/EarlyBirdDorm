@@ -55,7 +55,7 @@ interface AppSettingsDao {
         DormMemberEntity::class,
         AlarmEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -66,6 +66,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun alarmDao(): AlarmDao
 
     companion object {
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE alarms ADD COLUMN isPersonal INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -78,6 +84,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // v2 引入多表模型，旧数据为演示数据，直接重建；
                     // 上线后需要保留数据时再补正式 Migration 并开启 exportSchema
+                    .addMigrations(MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also {
                         INSTANCE = it

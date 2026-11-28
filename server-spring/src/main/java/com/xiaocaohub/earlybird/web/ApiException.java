@@ -4,6 +4,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.util.Map;
 
@@ -29,6 +30,12 @@ class ApiExceptionHandler {
     public ResponseEntity<Map<String, String>> handle(ApiException e) {
         return ResponseEntity.status(e.getStatus())
                 .body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, String>> handleConflict(DataIntegrityViolationException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", "数据已存在或状态已被其他请求更新"));
     }
 
     @ExceptionHandler(Exception.class)

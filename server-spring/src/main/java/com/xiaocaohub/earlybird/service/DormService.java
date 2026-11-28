@@ -7,6 +7,7 @@ import com.xiaocaohub.earlybird.repo.AlarmRecordRepository;
 import com.xiaocaohub.earlybird.repo.ConfirmationRepository;
 import com.xiaocaohub.earlybird.repo.DormMemberRepository;
 import com.xiaocaohub.earlybird.repo.DormRepository;
+import com.xiaocaohub.earlybird.repo.RingEventRepository;
 import com.xiaocaohub.earlybird.repo.UserRepository;
 import com.xiaocaohub.earlybird.security.JwtService;
 import com.xiaocaohub.earlybird.web.ApiException;
@@ -14,10 +15,12 @@ import com.xiaocaohub.earlybird.web.Dtos;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.security.SecureRandom;
 
 /**
  * 业务规则层：账号、宿舍、邀请码、成员关系、房主接任。
@@ -27,23 +30,27 @@ import java.util.UUID;
 public class DormService {
 
     private static final String INVITE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final BCryptPasswordEncoder PASSWORD_ENCODER = new BCryptPasswordEncoder(12);
 
     private final UserRepository users;
     private final DormRepository dorms;
     private final DormMemberRepository members;
     private final AlarmRecordRepository alarms;
     private final ConfirmationRepository confirmations;
+    private final RingEventRepository ringEvents;
     private final JwtService jwtService;
     private final SseHub sseHub;
 
     public DormService(UserRepository users, DormRepository dorms, DormMemberRepository members,
-                       AlarmRecordRepository alarms, ConfirmationRepository confirmations,
+                       AlarmRecordRepository alarms, ConfirmationRepository confirmations, RingEventRepository ringEvents,
                        JwtService jwtService, SseHub sseHub) {
         this.users = users;
         this.dorms = dorms;
         this.members = members;
         this.alarms = alarms;
         this.confirmations = confirmations;
+        this.ringEvents = ringEvents;
         this.jwtService = jwtService;
         this.sseHub = sseHub;
     }
@@ -60,25 +67,36 @@ public class DormService {
         if (nick.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "请填写昵称");
         }
-        if (trim(passwordHash).isEmpty()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "请填写密码");
+        String credential = trim(passwordHash);
+        if (!credential.matches("[a-fA-F0-9]{64}")) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "密码凭据格式无效，请升级客户端后重试");
         }
         if (users.existsByUsername(name)) {
             throw new ApiException(HttpStatus.CONFLICT, "该用户名已被注册");
         }
         AppUser user = new AppUser(UUID.randomUUID().toString(), name, nick,
-                passwordHash, System.currentTimeMillis());
+                PASSWORD_ENCODER.encode(credential.toLowerCase()), System.currentTimeMillis());
         users.save(user);
         return new Dtos.AuthResponse(toUser(user), jwtService.issue(user.getId()));
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public Dtos.AuthResponse login(String username, String passwordHash) {
         String name = trim(username);
         AppUser user = users.findByUsername(name)
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "用户名或密码错误"));
-        if (!user.getPasswordHash().equals(trim(passwordHash))) {
+        String credential = trim(passwordHash).toLowerCase();
+        String stored = user.getPasswordHash();
+        boolean matches = stored.startsWith("$2a$") || stored.startsWith("$2b$") || stored.startsWith("$2y$")
+                ? PASSWORD_ENCODER.matches(credential, stored)
+                : stored.equals(credential); // 兼容旧版明文摘要记录，成功登录后升级
+        if (!matches) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
+        }
+        if (!stored.startsWith("$2")) {
+            user = new AppUser(user.getId(), user.getUsername(), user.getNickname(),
+                    PASSWORD_ENCODER.encode(credential), user.getCreatedAt());
+            users.save(user);
         }
         return new Dtos.AuthResponse(toUser(user), jwtService.issue(user.getId()));
     }
@@ -149,6 +167,7 @@ public class DormService {
             // 最后一人离开：宿舍解散，连带闹钟与确认记录清理
             alarms.deleteByDormId(dorm.getId());
             confirmations.deleteByDormId(dorm.getId());
+            ringEvents.deleteByDormId(dorm.getId());
             members.deleteByDormId(dorm.getId());
             dorms.delete(dorm);
             return;
@@ -176,6 +195,19 @@ public class DormService {
         return new Dtos.DormResponse(toDorm(dorm), myMembers(dorm.getId()));
     }
 
+    @Transactional(readOnly = true)
+    public Dtos.DormResponse getDorm(String dormId, String userId) {
+        requireMembership(dormId, userId);
+        return getDorm(dormId);
+    }
+
+    @Transactional(readOnly = true)
+    public void requireMembership(String dormId, String userId) {
+        if (!members.findByDormIdAndUserId(dormId, userId).isPresent()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "你不是该宿舍成员");
+        }
+    }
+
     // ============ 内部工具 ============
 
     public AppUser requireUser(String userId) {
@@ -200,7 +232,7 @@ public class DormService {
     private String newInviteCode() {
         StringBuilder sb = new StringBuilder(6);
         while (sb.length() < 6) {
-            sb.append(INVITE_CHARS.charAt((int) (Math.random() * INVITE_CHARS.length())));
+            sb.append(INVITE_CHARS.charAt(SECURE_RANDOM.nextInt(INVITE_CHARS.length())));
         }
         String code = sb.toString();
         return dorms.findByInviteCode(code).isPresent() ? newInviteCode() : code;

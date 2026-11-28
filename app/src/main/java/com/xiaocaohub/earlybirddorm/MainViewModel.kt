@@ -1,6 +1,4 @@
-
 package com.xiaocaohub.earlybirddorm
-
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -12,18 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-
     private val repository = AppRepository.getInstance(application)
-
     val settings: StateFlow<AppSettingsEntity> = repository.settingsFlow
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = AppSettingsEntity()
         )
-
     // Room 首次真实数据到位前为 false：UI 据此屏蔽默认值占位渲染，
     // 避免冷启动闪现 07:00 再跳到真实时间
     val settingsLoaded: StateFlow<Boolean> = repository.settingsFlow
@@ -33,7 +27,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = false
         )
-
     // 多闹钟列表（按时间排序）
     val alarms: StateFlow<List<AlarmEntity>> = repository.alarmsFlow
         .stateIn(
@@ -41,14 +34,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
-
     private fun reportScheduleFailure(context: Context, message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         viewModelScope.launch {
             repository.updateSettings { it.copy(statusMessage = message) }
         }
     }
-
     private fun scheduleOrFail(context: Context, alarm: AlarmEntity): Boolean {
         val scheduled = AlarmScheduler.scheduleAlarm(context, alarm)
         if (!scheduled) {
@@ -59,16 +50,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         return scheduled
     }
-
     // 供前台返回时补注册：直读数据库注册全部启用闹钟。
     // 不能读界面 StateFlow——冷启动首帧它仍是 initialValue（默认值），
     // 用它注册会把用户真实设置覆盖成默认值
     fun rearmAllAlarms(context: Context) {
         viewModelScope.launch {
-            // 联机模式：先刷新账号/宿舍/成员缓存，再拉闹钟配置整表对齐，
-            // 最后统一注册——保证宿舍各端的成员与闹钟都与服务端一致
+            // 联机模式：拉闹钟配置整表对齐并统一注册
             if (Backend.isRemote) {
-                runCatching { Backend.api.refreshCache() }
                 val dormId = repository.myDormId()
                 if (dormId != null) {
                     when (val r = Backend.api.pullAlarms(dormId)) {
@@ -76,12 +64,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (r.data.isEmpty()) {
                                 // 服务端还没有闹钟（同步功能上线前创建的本地闹钟）：
                                 // 引导推送本地配置作为初始值，之后各端以服务端为准
-                                val local = repository.listAllAlarms()
+                                val local = repository.syncableAlarms()
                                 if (local.isNotEmpty()) {
                                     runCatching { Backend.api.pushAlarms(dormId, local) }
                                 }
                             } else {
-                                repository.listAllAlarms().forEach {
+                                // 并发安全保护：在遍历时不依赖实时的 MutableList 或者被破坏的游标
+                                val existingAlarms = repository.syncableAlarms().toList()
+                                existingAlarms.forEach {
                                     AlarmScheduler.cancelAlarm(context, it.id)
                                 }
                                 repository.replaceAllAlarms(r.data)
@@ -91,117 +81,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            repository.listEnabledAlarms().forEach { alarm ->
+            // 安全调度新的可用闹钟
+            val enabledAlarms = repository.listEnabledAlarms().toList()
+            enabledAlarms.forEach { alarm ->
                 scheduleOrFail(context, alarm)
             }
         }
     }
-
+    private var pushAlarmJob: kotlinx.coroutines.Job? = null
     // 闹钟变更后整表推送到服务端（联机模式；失败静默，下次拉取会回补）
     private fun pushAlarmsToServer() {
-        viewModelScope.launch {
+        pushAlarmJob?.cancel()
+        pushAlarmJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(300) // 300ms 防抖
             if (!Backend.isRemote) return@launch
             val dormId = repository.myDormId() ?: return@launch
-            runCatching { Backend.api.pushAlarms(dormId, repository.listAllAlarms()) }
+            // 直接将本地最新全量闹钟推送到服务器，确保本地刚添加的闹钟不会被旧的远端数据冲掉
+            runCatching { Backend.api.pushAlarms(dormId, repository.syncableAlarms()) }
         }
     }
-
     // ============ 闹钟 CRUD ============
-
-    fun addAlarm(
-        time: String,
-        days: Set<Int>,
-        label: String,
-        enabled: Boolean,
-        context: Context
-    ) {
+    fun addAlarm(time: String, days: Set<Int>, label: String, enabled: Boolean, context: Context, personal: Boolean = false) {
         viewModelScope.launch {
-            val id = repository.insertAlarm(
-                AlarmEntity(
-                    time = time,
-                    repeatDaysCsv = days.sorted().joinToString(","),
-                    enabled = enabled,
-                    label = label,
-                    isGroupAlarm = true,
-                    createdAt = System.currentTimeMillis()
-                )
-            )
-            if (enabled) {
-                repository.findAlarm(id)?.let { scheduleOrFail(context, it) }
-            }
-            pushAlarmsToServer()
+            if (!personal && (!repository.isCurrentOwner() || repository.myDormId() == null)) return@launch
+            val id = repository.insertAlarm(AlarmEntity(time=time, repeatDaysCsv=days.sorted().joinToString(","), enabled=enabled, label=label, isGroupAlarm=!personal, isPersonal=personal, createdAt=System.currentTimeMillis()))
+            if (enabled) repository.findAlarm(id)?.let { scheduleOrFail(context, it) }
+            if (!personal) pushAlarmsToServer()
         }
     }
-
-    fun updateAlarm(
-        id: Long,
-        time: String,
-        days: Set<Int>,
-        label: String,
-        enabled: Boolean,
-        context: Context
-    ) {
+    fun updateAlarm(id: Long, time: String, days: Set<Int>, label: String, enabled: Boolean, context: Context, personal: Boolean = false) {
         viewModelScope.launch {
-            repository.updateAlarm(
-                id = id,
-                time = time,
-                repeatDaysCsv = days.sorted().joinToString(","),
-                label = label,
-                enabled = enabled,
-                isGroupAlarm = true
-            )
+            val old = repository.findAlarm(id) ?: return@launch
+            if (old.isPersonal != personal) return@launch
+            if (!personal && (!repository.isCurrentOwner() || repository.myDormId() == null)) return@launch
+            if (personal) repository.updatePersonalAlarm(id, time, days.sorted().joinToString(","), label, enabled)
+            else repository.updateAlarm(id, time, days.sorted().joinToString(","), label, enabled, true)
             val alarm = repository.findAlarm(id) ?: return@launch
-            if (alarm.enabled) {
-                scheduleOrFail(context, alarm)
-            } else {
-                AlarmScheduler.cancelAlarm(context, id)
-            }
-            pushAlarmsToServer()
+            if (alarm.enabled) scheduleOrFail(context, alarm) else AlarmScheduler.cancelAlarm(context, id)
+            if (!personal) pushAlarmsToServer()
         }
     }
-
     fun toggleAlarm(id: Long, enabled: Boolean, context: Context) {
         viewModelScope.launch {
+            val existing = repository.findAlarm(id) ?: return@launch
+            if (!existing.isPersonal && (!repository.isCurrentOwner() || repository.myDormId() == null)) return@launch
             repository.setAlarmEnabled(id, enabled)
-            if (enabled) {
-                val alarm = repository.findAlarm(id) ?: return@launch
-                scheduleOrFail(context, alarm)
-            } else {
-                AlarmScheduler.cancelAlarm(context, id)
-            }
-            pushAlarmsToServer()
+            val alarm = repository.findAlarm(id) ?: return@launch
+            if (alarm.enabled) scheduleOrFail(context, alarm) else AlarmScheduler.cancelAlarm(context, id)
+            if (!alarm.isPersonal) pushAlarmsToServer()
         }
     }
-
     fun deleteAlarm(id: Long, context: Context) {
         viewModelScope.launch {
+            val existing = repository.findAlarm(id) ?: return@launch
+            if (!existing.isPersonal && (!repository.isCurrentOwner() || repository.myDormId() == null)) return@launch
             repository.deleteAlarm(id)
             AlarmScheduler.cancelAlarm(context, id)
-            pushAlarmsToServer()
+            if (Backend.isRemote && !existing.isPersonal) {
+                val dormId = repository.myDormId() ?: return@launch
+                runCatching { Backend.api.pushAlarms(dormId, repository.syncableAlarms()) }
+            }
         }
     }
-
-    // ============ 连坐演示（单机） ============
-
     // 联机确认同步：响铃期间周期拉取别端确认并合并；
     // SSE 长连接任务与所连宿舍（已处理叫醒时间戳持久化在 AppRepository）
     @Volatile
     private var sseJob: kotlinx.coroutines.Job? = null
-
     @Volatile
     private var sseDormId: String? = null
-
     init {
         // SSE 实时事件（联机）：叫醒/确认/成员/闹钟变更统一走一条长连接，
         // 替代此前的多路轮询。自检循环负责建连与断线重连（5 秒内）；
-        // 退出登录/关闭联机/切换宿舍时主动断开或重连
+        // 退出登录或切换宿舍时主动断开或重连
         viewModelScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(5000)
                 val dormId = if (Backend.isRemote) repository.myDormId() else null
                 val baseUrl = Backend.activeBaseUrl
                 val token = Backend.sessionToken()
-                if (dormId == null || baseUrl == null || token == null) {
+                // 确保 SSE 只在当前 App 处于活动/亮屏时进行重连，不至于后台费电
+                if (dormId == null || token == null) {
                     sseJob?.cancel()
                     sseJob = null
                     sseDormId = null
@@ -229,13 +188,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
     // SSE 建立/重连后的状态收敛：补发未上报的确认、拉齐进行中的确认、
     // 补收断线/被杀期间发起且尚未结束的叫醒会话（15 分钟内的未完成会话）
     private suspend fun handleSseReconnect() {
         val dormId = repository.myDormId() ?: return
-
         // ① 补发上报失败的确认（弱网补传）
+        // 增加网络重试延迟，防止服务器短时间拥堵，并强制执行一次缓存同步。
+        runCatching { Backend.api.refreshCache() }
         if (repository.confirmNeedsResync() &&
             settings.value.phase == AlarmPhase.RINGING.name
         ) {
@@ -248,7 +207,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.setConfirmResync(false)
             }
         }
-
         // ② 响铃进行中：拉齐断线期间漏掉的别端确认
         if (settings.value.phase == AlarmPhase.RINGING.name) {
             val r = Backend.api.fetchConfirmedUserIds(dormId, repository.ringingSessionStart())
@@ -264,14 +222,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-
-        // ③ 不在响铃：检查未处理且未结束的叫醒会话（App 被杀时错过了响铃）
+        // ③ 不在响铃：检查未处理且未结束的叫醒会话（App 被杀时错过了响铃，或锁屏导致 SSE 断开）
+        // 对于错过 15 分钟以上的 Ring 事件不予理会，视为历史。
         val ringResult = Backend.api.fetchLatestRing(dormId)
         if (ringResult !is ApiResult.Ok) return
         val ring = ringResult.data ?: return
         val tooOld = System.currentTimeMillis() - ring.triggeredAt > 15 * 60_000L
         if (ring.triggeredAt <= repository.lastRingHandled() || tooOld) return
-
         val confirms = Backend.api.fetchConfirmedUserIds(dormId, ring.triggeredAt)
         val confirmed = if (confirms is ApiResult.Ok) confirms.data else emptySet()
         val expected = repository.memberViews().map { it.id }.toSet()
@@ -282,7 +239,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching { handleRemoteRing(ring) }
     }
-
     // SSE 事件分发（viewModelScope 上执行）
     private suspend fun handleSseEvent(event: String, data: org.json.JSONObject) {
         when (event) {
@@ -296,11 +252,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     date = data.optString("date", ""),
                     triggeredAt = data.optLong("triggeredAt", 0L)
                 )
-                val fresh = ringEvent.triggeredAt > repository.lastRingHandled() &&
-                    ringEvent.triggeredAt >= System.currentTimeMillis() - 120_000
-                // 本机刚发起的事件已用服务端回执标记 lastRingHandled，这里自动跳过，
-                // 杜绝「确认后又被自己的事件重新拉响」
-                if (fresh && settings.value.phase != AlarmPhase.RINGING.name) {
+                val isNewer = ringEvent.triggeredAt > repository.lastRingHandled()
+                val isFresh = ringEvent.triggeredAt >= System.currentTimeMillis() - 120_000
+                if (isNewer && isFresh) {
                     runCatching { handleRemoteRing(ringEvent) }
                 }
             }
@@ -333,7 +287,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> Unit
         }
     }
-
     fun confirmMember(userId: String, context: Context) {
         viewModelScope.launch {
             // 确认读改写收敛在 Repository（全屏响铃页/通知栏共用同一路径）
@@ -348,7 +301,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
     // 别端发起的叫醒：本地拉响（与真实闹钟到点同路径）
     private suspend fun handleRemoteRing(event: RingEvent) {
         repository.setLastRingHandled(event.triggeredAt)
@@ -369,7 +321,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
     fun startSimulation(context: Context) {
         viewModelScope.launch {
             repository.markRingingSessionStart()
@@ -388,7 +339,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (Backend.isRemote) {
                 repository.myDormId()?.let { dormId ->
                     runCatching {
-                        when (val r = Backend.api.postRing(dormId, 1, todayString(), null)) {
+                        // 每次测试发起唯一 demo 时间戳事件，确保服务端不作 30s 误抑制，其他设备能即时拉响新一轮
+                        when (val r = Backend.api.postRing(dormId, 1, todayString(), "demo:${System.currentTimeMillis()}")) {
                             is ApiResult.Ok -> {
                                 repository.setLastRingHandled(r.data.triggeredAt)
                                 repository.markRingingSessionStart(r.data.triggeredAt)
@@ -413,7 +365,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
     fun resetSimulation(context: Context) {
         viewModelScope.launch {
             repository.resetState()

@@ -1,6 +1,7 @@
 package com.xiaocaohub.earlybird.service;
 
 import org.springframework.stereotype.Component;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
@@ -47,5 +48,20 @@ public class SseHub {
                 set.remove(emitter);
             }
         }
+    }
+
+    /** 定时发送心跳，避免移动网络或 IPv6 反向代理关闭空闲连接。 */
+    @Scheduled(fixedRate = 25_000)
+    public void heartbeat() {
+        clients.forEach((dormId, set) -> {
+            for (SseEmitter emitter : set) {
+                try {
+                    emitter.send(SseEmitter.event().comment("ping"));
+                } catch (Exception e) {
+                    set.remove(emitter);
+                }
+            }
+            if (set.isEmpty()) clients.remove(dormId, set);
+        });
     }
 }

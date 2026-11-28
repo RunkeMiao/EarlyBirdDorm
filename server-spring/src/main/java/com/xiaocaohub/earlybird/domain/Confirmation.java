@@ -6,10 +6,12 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 /** 连坐确认事件（追加式记录；客户端按「响铃会话时间戳」过滤拉取）。 */
 @Entity
-@Table(name = "confirmation")
+@Table(name = "confirmation", uniqueConstraints =
+        @UniqueConstraint(name = "uk_confirmation_once", columnNames = {"dorm_id", "session_id", "user_id"}))
 public class Confirmation {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -20,7 +22,7 @@ public class Confirmation {
     @Column(nullable = false)
     private String userId;
     private int round;
-    @Column(nullable = false, length = 10)
+    @Column(name = "event_date", nullable = false, length = 10)
     private String date;
     private long confirmedAt;
 

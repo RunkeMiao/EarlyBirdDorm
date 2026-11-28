@@ -3,6 +3,11 @@
 
     <style name="Theme.EarlyBirdDorm" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/liquid_canvas</item>
+
+        <!-- 强行彻底关掉所有小米/老旧安卓系统的 Native ActionBar 与 Window TitleBar -->
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowContentOverlay">@null</item>
     </style>
 
     <!-- 系统原生启动遮罩（SplashScreen API）：冷启动初始化期间显示应用图标，
@@ -11,5 +16,8 @@
         <item name="windowSplashScreenBackground">@color/liquid_canvas</item>
         <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/Theme.EarlyBirdDorm</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowContentOverlay">@null</item>
     </style>
 </resources>

@@ -15,9 +15,12 @@ public class AlarmRecord {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long pk;
 
+    @Column(nullable = false, unique = true)
+    private String uuid;
+
     @Column(nullable = false)
     private String dormId;
-    @Column(nullable = false, length = 5)
+    @Column(name = "alarm_time", nullable = false, length = 5)
     private String time;
     @Column(nullable = false, length = 20)
     private String repeatDaysCsv;
@@ -29,8 +32,9 @@ public class AlarmRecord {
     protected AlarmRecord() {
     }
 
-    public AlarmRecord(String dormId, String time, String repeatDaysCsv,
+    public AlarmRecord(String uuid, String dormId, String time, String repeatDaysCsv,
                        boolean enabled, String label, boolean groupAlarm) {
+        this.uuid = uuid != null && !uuid.isBlank() ? uuid : java.util.UUID.randomUUID().toString();
         this.dormId = dormId;
         this.time = time;
         this.repeatDaysCsv = repeatDaysCsv;
@@ -39,7 +43,16 @@ public class AlarmRecord {
         this.groupAlarm = groupAlarm;
     }
 
+    public void update(String time, String repeatDaysCsv, boolean enabled, String label, boolean groupAlarm) {
+        this.time = time;
+        this.repeatDaysCsv = repeatDaysCsv;
+        this.enabled = enabled;
+        this.label = label;
+        this.groupAlarm = groupAlarm;
+    }
+
     public Long getPk() { return pk; }
+    public String getUuid() { return uuid; }
     public String getDormId() { return dormId; }
     public String getTime() { return time; }
     public String getRepeatDaysCsv() { return repeatDaysCsv; }

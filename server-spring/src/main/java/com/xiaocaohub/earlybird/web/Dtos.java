@@ -21,7 +21,7 @@ public final class Dtos {
     public record Member(String userId, String nickname, boolean isOwner, long joinedAt) {
     }
 
-    public record Alarm(String time, String repeatDaysCsv, boolean enabled, String label, boolean isGroupAlarm) {
+    public record Alarm(String uuid, String time, String repeatDaysCsv, boolean enabled, String label, boolean isGroupAlarm) {
     }
 
     public record Confirmation(String userId, int round, String date, long sessionId, long confirmedAt) {

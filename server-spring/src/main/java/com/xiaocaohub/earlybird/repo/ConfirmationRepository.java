@@ -7,5 +7,7 @@ import java.util.List;
 
 public interface ConfirmationRepository extends JpaRepository<Confirmation, Long> {
     List<Confirmation> findByDormId(String dormId);
+    boolean existsByDormIdAndSessionIdAndUserId(String dormId, long sessionId, String userId);
+    void deleteByConfirmedAtBefore(long cutoff);
     void deleteByDormId(String dormId);
 }

@@ -3,6 +3,7 @@ package com.xiaocaohub.earlybirddorm
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.edit
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -14,8 +15,8 @@ class AppRepository private constructor(private val context: Context) {
     private val dao = database.settingsDao()
 
     init {
-        // 联机后端接入点初始化（按配置选择 RemoteApi / LocalApi）
-        Backend.init(context, database)
+        // 初始化固定的远程后端连接
+        Backend.init(context)
     }
     
     val settingsFlow: Flow<AppSettingsEntity> = dao.getSettingsFlow().map { 
@@ -83,36 +84,48 @@ class AppRepository private constructor(private val context: Context) {
     suspend fun myDormId(): String? =
         sessionUserId()?.let { database.dormDao().findMyDorm(it)?.id }
 
-    // 确认流程的成员集合：真实宿舍成员优先，未入宿舍回落演示成员
+    suspend fun isCurrentOwner(): Boolean {
+        val meId = sessionUserId() ?: return true
+        val dorm = database.dormDao().findMyDorm(meId) ?: return true
+        val membership = database.dormDao().findMembership(dorm.id, meId)
+        return dorm.ownerId == meId || membership?.isOwner == true
+    }
+
+    suspend fun isPersonalAlarm(id: Long): Boolean = alarms.findById(id)?.isPersonal == true
+
+    suspend fun personalAlarms(): List<AlarmEntity> = alarms.list().filter { it.isPersonal }
+
+    // 宿舍成员列表：加入宿舍时返回宿舍成员，未加入宿舍/个人模式时返回仅包含本人的单人列表
     suspend fun memberViews(): List<MemberView> {
-        val meId = sessionUserId()
-        val dorm = meId?.let { database.dormDao().findMyDorm(it) }
+        val meId = sessionUserId() ?: "me"
+        val dorm = sessionUserId()?.let { database.dormDao().findMyDorm(it) }
         if (dorm != null) {
             val members = database.dormDao().listMembers(dorm.id)
             if (members.isNotEmpty()) {
                 return members.map {
-                    MemberView(it.userId, it.nickname, it.userId == meId, simulated = false)
+                    MemberView(it.userId, it.nickname, it.userId == meId)
                 }
             }
         }
-        return DemoMembers.map {
-            MemberView(it.id.toString(), it.name, it.id == 0, simulated = true)
-        }
+        return listOf(MemberView(id = meId, name = "我", isMe = true))
     }
 
     // 一名成员确认清醒。返回 true 表示全员确认（调用方负责停铃/取消提醒）。
     // 主界面、全屏响铃页、通知栏动作共用此路径
     suspend fun confirmMember(userId: String): Boolean {
         val members = memberViews()
+        val meMember = members.firstOrNull { it.isMe }
+        // 单人/个人模式下（或只有 1 个成员），命中唯一的成员 ID
+        val targetId = if (members.size == 1 && meMember != null) meMember.id else userId
         val expected = members.map { it.id }.toSet()
         val current = getSettings()
         if (current.phase != AlarmPhase.RINGING.name) return false
 
         val confirmed = parseStringCsv(current.confirmedIdsCsv)
-        if (userId in confirmed) return false
+        if (targetId in confirmed) return false
 
-        val updated = confirmed + userId
-        val allConfirmed = expected.isNotEmpty() && expected.all { it in updated }
+        val updated = confirmed + targetId
+        val allConfirmed = expected.isEmpty() || expected.all { it in updated }
 
         updateSettings {
             it.copy(
@@ -121,7 +134,7 @@ class AppRepository private constructor(private val context: Context) {
                 statusMessage = if (allConfirmed) {
                     "全员确认，闹钟已解除！"
                 } else {
-                    val name = members.firstOrNull { m -> m.id == userId }?.name ?: "成员"
+                    val name = members.firstOrNull { m -> m.id == targetId }?.name ?: "成员"
                     "$name 已确认，还差 ${(expected.size - updated.size).coerceAtLeast(0)} 人。"
                 }
             )
@@ -235,42 +248,42 @@ class AppRepository private constructor(private val context: Context) {
 
     suspend fun listAllAlarms(): List<AlarmEntity> = alarms.list()
 
-    // 闹钟跨端同步：ID 保留式合并（调用方负责先取消旧注册再重新注册）。
-    // 相同「时间+重复日+备注」的行视为同一条闹钟：id 原地保留、只更新变化字段，
-    // 避免整表删除重建导致列表 key 全变、UI 抽动重播动画
-    suspend fun replaceAllAlarms(list: List<AlarmEntity>) {
-        val remaining = alarms.list().toMutableList()
-        val pendingInserts = mutableListOf<AlarmEntity>()
+    suspend fun syncableAlarms(): List<AlarmEntity> = alarms.list().filterNot { it.isPersonal }
 
-        for (remote in list) {
-            val match = remaining.firstOrNull {
-                it.time == remote.time &&
-                    it.repeatDaysCsv == remote.repeatDaysCsv &&
-                    it.label == remote.label
-            }
-            if (match != null) {
-                remaining.remove(match)
-                if (match.enabled != remote.enabled || match.isGroupAlarm != remote.isGroupAlarm) {
-                    alarms.update(
-                        id = match.id,
-                        time = remote.time,
-                        repeatDaysCsv = remote.repeatDaysCsv,
-                        label = remote.label,
-                        enabled = remote.enabled,
-                        isGroupAlarm = remote.isGroupAlarm
-                    )
+    // 闹钟跨端同步：数据库事务内原子性合并，避免多频 Flow 触发 UI 闪烁
+    suspend fun replaceAllAlarms(list: List<AlarmEntity>) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val remaining = alarms.list().filterNot { it.isPersonal }.toMutableList()
+            val pendingInserts = mutableListOf<AlarmEntity>()
+
+            for (remote in list) {
+                val match = remaining.firstOrNull { it.uuid == remote.uuid }
+                if (match != null) {
+                    remaining.remove(match)
+                    if (match.time != remote.time || match.repeatDaysCsv != remote.repeatDaysCsv || match.label != remote.label || match.enabled != remote.enabled || match.isGroupAlarm != remote.isGroupAlarm) {
+                        alarms.updateWithUuid(
+                            uuid = remote.uuid,
+                            time = remote.time,
+                            repeatDaysCsv = remote.repeatDaysCsv,
+                            label = remote.label,
+                            enabled = remote.enabled,
+                            isGroupAlarm = remote.isGroupAlarm
+                        )
+                    }
+                } else {
+                    pendingInserts.add(remote)
                 }
-            } else {
-                pendingInserts.add(remote)
             }
-        }
 
-        // 本地多出的（别端已删除/修改了身份）删除；新的插入
-        remaining.forEach { alarms.delete(it.id) }
-        pendingInserts.forEach { alarms.insert(it) }
+            // 本地多出的（别端已删除/修改了身份）删除；新的插入
+            remaining.forEach { alarms.delete(it.id) }
+            pendingInserts.forEach { alarms.insert(it) }
+        }
     }
 
-    suspend fun insertAlarm(alarm: AlarmEntity): Long = alarms.insert(alarm)
+    suspend fun insertAlarm(alarm: AlarmEntity): Long = withContext(Dispatchers.IO) {
+        alarms.insert(alarm)
+    }
 
     suspend fun updateAlarm(
         id: Long,
@@ -280,6 +293,9 @@ class AppRepository private constructor(private val context: Context) {
         enabled: Boolean,
         isGroupAlarm: Boolean
     ) = alarms.update(id, time, repeatDaysCsv, label, enabled, isGroupAlarm)
+
+    suspend fun updatePersonalAlarm(id: Long, time: String, repeatDaysCsv: String, label: String, enabled: Boolean) =
+        alarms.updateWithScope(id, time, repeatDaysCsv, label, enabled, false, true)
 
     suspend fun setAlarmEnabled(id: Long, enabled: Boolean) =
         alarms.setEnabled(id, enabled)

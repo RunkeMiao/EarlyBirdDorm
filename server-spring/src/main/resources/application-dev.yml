@@ -1,8 +1,25 @@
-# dev profile：本地开发用 H2 文件库（免安装 MySQL）
-# 用法：java -jar earlybird-server.jar --spring.profiles.active=dev
+server:
+  port: 8787
+
+# 使用内存数据库 (H2) 作为开发环境默认配置，避免找不到 MySQL
 spring:
   datasource:
-    url: "jdbc:h2:file:./data/earlybird;DB_CLOSE_ON_EXIT=FALSE"
+    url: jdbc:h2:mem:earlybird_dev;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
     username: sa
     password: ""
     driver-class-name: org.h2.Driver
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  flyway:
+    enabled: false
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+app:
+  jwt-secret: "earlybird-dev-secret-change-me-before-production-use-please-0123456789"
+  jwt-expiry-days: 7

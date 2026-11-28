@@ -3,14 +3,11 @@ package com.xiaocaohub.earlybirddorm
 
 import java.security.MessageDigest
 import java.util.UUID
-import androidx.core.content.edit
 
 // ============ 联机接口契约 ============
 //
-// 账号与宿舍的全部跨端语义都收敛在 Api 接口上。目前由 LocalApi 用本地 Room
-// 实现（单机可完整走通注册/登录/建宿舍/凭码加入的全部流程与错误分支）；
-// 接入后端后新增 RemoteApi（HTTP + WebSocket）实现同一接口并在 Backend.init
-// 处切换，业务层与 UI 零改动。
+// 账号、宿舍及同步功能统一使用 Api 契约；正式应用由 RemoteApi 连接固定后端，
+// 并把远程结果写入 Room 作为本地缓存。
 
 sealed class ApiResult<out T> {
     data class Ok<T>(val data: T) : ApiResult<T>()
@@ -70,15 +67,9 @@ interface Api {
     suspend fun fetchLatestRing(dormId: String): ApiResult<RingEvent?>
 }
 
-// ============ 后端接入点 ============
-//
-// 联机配置存 SharedPreferences：开启后 Api 切换为 RemoteApi（HTTP 连服务端），
-// 关闭则回落 LocalApi 单机模式。局域网测试把 DEFAULT_SERVER_URL 换成
-// 运行 server/server.js 的电脑 IP；迁移 VPS 后改地址即可。
+// ============ 固定后端地址与远程 API ============
 
-const val DEFAULT_SERVER_URL = "http://192.168.183.212:8787"
-internal const val KEY_SYNC_ENABLED = "sync_enabled"
-internal const val KEY_SYNC_BASE_URL = "sync_base_url"
+const val DEFAULT_SERVER_URL = "https://earlybirddorm.xiaocaohub.top"
 internal const val KEY_SESSION_TOKEN = "session_token"
 internal const val KEY_SESSION_USER_ID = "session_user_id"
 internal const val KEY_RINGING_SESSION_START = "ringing_session_start"
@@ -87,50 +78,26 @@ internal const val KEY_LAST_RING_HANDLED = "last_ring_handled"
 
 object Backend {
     private lateinit var appContext: android.content.Context
-    private lateinit var database: AppDatabase
 
     @Volatile
     lateinit var api: Api
         private set
 
-    fun init(context: android.content.Context, db: AppDatabase) {
+    fun init(context: android.content.Context) {
         if (!::appContext.isInitialized) {
             appContext = context.applicationContext
-            database = db
         }
         if (!::api.isInitialized) {
             api = build()
         }
     }
 
-    // 联机开关 / 服务器地址变更后调用
-    fun rebuild() {
-        if (::appContext.isInitialized) {
-            api = build()
-        }
-    }
-
     val isRemote: Boolean
-        get() = prefs().getBoolean(KEY_SYNC_ENABLED, false)
-
-    var syncEnabled: Boolean
-        get() = isRemote
-        set(value) {
-            prefs().edit { putBoolean(KEY_SYNC_ENABLED, value) }
-        }
-
-    var serverUrl: String
-        get() = prefs().getString(KEY_SYNC_BASE_URL, DEFAULT_SERVER_URL)
-            ?: DEFAULT_SERVER_URL
-        set(value) {
-            prefs().edit {
-                putString(KEY_SYNC_BASE_URL, value.trim())
-            }
-        }
+        get() = true
 
     // 当前生效的服务端地址（联机模式）；SSE 建连用
-    val activeBaseUrl: String?
-        get() = if (isRemote) serverUrl else null
+    val activeBaseUrl: String
+        get() = DEFAULT_SERVER_URL
 
     // 当前登录会话的 Bearer Token；SSE 建连用
     fun sessionToken(): String? = prefs().getString(KEY_SESSION_TOKEN, null)
@@ -138,11 +105,7 @@ object Backend {
     private fun prefs() =
         appContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
 
-    private fun build(): Api = if (isRemote) {
-        RemoteApi(appContext, serverUrl)
-    } else {
-        LocalApi(database)
-    }
+    private fun build(): Api = RemoteApi(appContext, DEFAULT_SERVER_URL)
 }
 
 // ============ 本地实现 ============

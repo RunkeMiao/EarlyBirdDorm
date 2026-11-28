@@ -142,11 +142,13 @@ fun PermissionPromptScreen(
 
     // 部分机型的授权入口是悬浮对话框，应用不会走 onPause/onResume，
     // 仅靠 ON_RESUME 刷新会漏；页面存续期间轮询实测，任何途径的授权/撤销都能及时反映。
-    // 200ms 间隔让授权返回后的状态翻转接近即时（每轮 4 次系统服务查询，开销可忽略）
+    // 一秒兜底检查覆盖不会触发生命周期回调的厂商授权弹窗；返回前台时仍立即刷新。
     LaunchedEffect(Unit) {
         while (true) {
-            refreshVerifiableStates()
-            delay(200)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                refreshVerifiableStates()
+            }
+            delay(1_000)
         }
     }
 
@@ -182,6 +184,8 @@ fun PermissionPromptScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
